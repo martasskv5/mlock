@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "mlock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "mlock-auth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "greetd_ipc",
  "libc",
@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "mlock-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "mlock-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "glyphon",
