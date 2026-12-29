@@ -30,7 +30,15 @@ sudo install -Dm644 dist/config.toml /etc/mlock/config.toml
 
 ## First real lock
 
-Prepare the way out before you lock:
+Start on a spare TTY, where only a throwaway compositor gets locked:
+
+1. `cargo build --release`, then press `Ctrl+Alt+F3` and log in.
+2. Run `scripts/tty-lock-test.sh` from this repository and unlock with your password.
+
+It uses your real password and monitors, cannot reach the desktop session, needs nothing installed,
+and ends by itself after two minutes. `Ctrl+Alt+F1` returns to the desktop at any time.
+
+Then lock the desktop itself. Install as above and prepare the way out first:
 
 1. Press `Ctrl+Alt+F3`, log in on that TTY, and stay logged in. `Ctrl+Alt+F1` or `F2` brings you
    back to the desktop. If this does not work, stop here.
