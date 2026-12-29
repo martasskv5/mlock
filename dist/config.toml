@@ -12,6 +12,31 @@ error = "#f38ba8"
 font_family = "sans-serif"
 clock_format = "%H:%M"
 date_format = "%A, %-d %B"
+# The settings popover; the last two digits are how strongly it tints what is behind it
+panel = "#1e1e2e99"
+# How the dots react to a keystroke: "pop", "drop", "pulse" or "none"
+typing_indicator = "pop"
+
+# Lengths are pixels on a 1080p output and scale with the real one
+[layout]
+# Heights of the clock and the input field, 0 is the top of the screen and 1 the bottom
+clock_position = 0.34
+input_position = 0.62
+clock_size = 128
+date_size = 26
+input_width = 340
+input_height = 56
+input_radius = 28
+# Scales the gaps between the lines of text
+spacing = 1.0
+
+# The settings gear; Ctrl+, opens it too
+[settings]
+# "top-left", "top-right", "bottom-left" or "bottom-right"
+position = "bottom-right"
+# Distance from both screen edges
+margin = 32
+icon_size = 26
 
 [background]
 # "color" (theme.background), "image" or "shader"
@@ -30,8 +55,13 @@ pause_after = 60
 [lock]
 # File name below /etc/pam.d
 pam_service = "mlock"
+# Anyone in front of the locked screen can use these: "suspend", "reboot", "poweroff"
+power_actions = ["suspend"]
 
 [greeter]
 # default_user = "alice"   # skips the username prompt
+# Started unless another session is picked in the settings popover
 command = ["start-hyprland"]
+# Put in front of X11 session commands
+x11_wrapper = ["startx", "/usr/bin/env"]
 env = []

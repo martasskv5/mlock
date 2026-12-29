@@ -2,37 +2,43 @@
 
 use crate::{
     auth::{MessageKind, PromptKind},
-    config::Theme,
+    config::{Config, TypingIndicator},
+    menu::Menu,
     scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
     state::{Phase, UiState},
 };
 
-const FIELD_WIDTH: f32 = 340.0;
-const FIELD_HEIGHT: f32 = 56.0;
 const DOT_SIZE: f32 = 10.0;
 const DOT_SPACING: f32 = 20.0;
-const MAX_DOTS: usize = 14;
-const MAX_VISIBLE_CHARS: usize = 24;
+/// Generous average for the 20 pixel text in the field.
+const CHAR_WIDTH: f32 = 14.0;
 
 pub struct ClockText {
     pub time: String,
     pub date: String,
 }
 
-/// Lays the UI out for a `width` x `height` pixel output.
-///
-/// Sizes are authored for a 1080 pixel high output and scale with the real one, which also covers
-/// HiDPI because the dimensions are physical.
+/// Physical pixels per authored one. Sizes are authored for a 1080 pixel high output, which also
+/// covers HiDPI because the dimensions are physical.
+pub(crate) fn unit(width: f32, height: f32) -> f32 {
+    (height / 1080.0).min(width / 1000.0).max(0.3)
+}
+
+/// Lays the UI out for a `width` x `height` pixel output. The gear shows on every output, the popover
+/// only where `shows_popover` is set.
 pub fn build_scene(
     state: &UiState,
-    theme: &Theme,
+    (menu, shows_popover): (&Menu, bool),
+    config: &Config,
     clock: &ClockText,
     backdrop: BackdropInputs,
     width: u32,
     height: u32,
 ) -> Scene {
     let (width, height) = (width as f32, height as f32);
-    let unit = (height / 1080.0).min(width / 1000.0).max(0.3);
+    let unit = unit(width, height);
+    let (theme, layout) = (&config.theme, &config.layout);
+    let gap = layout.spacing * unit;
     let center = width / 2.0;
     let mut rects = Vec::new();
     let mut texts = Vec::new();
@@ -52,25 +58,32 @@ pub fn build_scene(
         }
     };
 
-    let clock_y = height * 0.34;
-    text(clock.time.clone(), center, clock_y, 128.0, 600, theme.text);
+    let clock_y = height * layout.clock_position;
+    text(
+        clock.time.clone(),
+        center,
+        clock_y,
+        layout.clock_size,
+        600,
+        theme.text,
+    );
     text(
         clock.date.clone(),
         center,
-        clock_y + 96.0 * unit,
-        26.0,
+        clock_y + layout.clock_size * 0.5 * unit + 32.0 * gap,
+        layout.date_size,
         400,
         theme.muted,
     );
 
-    let field_y = height * 0.62;
+    let field_y = height * layout.input_position;
     let field_x = center + state.shake() * 14.0 * unit;
     let is_error = matches!(state.message(), Some(m) if m.kind == MessageKind::Error);
     if let Some(name) = state.username() {
         text(
             name.to_owned(),
             center,
-            field_y - 58.0 * unit,
+            field_y - layout.input_height * 0.5 * unit - 30.0 * gap,
             22.0,
             500,
             theme.text,
@@ -85,12 +98,13 @@ pub fn build_scene(
             .fade(0.35)
             .mix(theme.accent, state.typing_energy())
     };
+    let (field_width, field_height) = (layout.input_width, layout.input_height);
     rects.push(RectShape {
-        x: field_x - FIELD_WIDTH / 2.0 * unit,
-        y: field_y - FIELD_HEIGHT / 2.0 * unit,
-        width: FIELD_WIDTH * unit,
-        height: FIELD_HEIGHT * unit,
-        radius: FIELD_HEIGHT / 2.0 * unit,
+        x: field_x - field_width / 2.0 * unit,
+        y: field_y - field_height / 2.0 * unit,
+        width: field_width * unit,
+        height: field_height * unit,
+        radius: layout.input_radius * unit,
         fill: theme.field,
         border_width: 2.0 * unit,
         border,
@@ -99,33 +113,49 @@ pub fn build_scene(
     match state.visible_input() {
         Some(input) if !input.is_empty() => {
             // Keep the end in view, where the typing happens.
-            let skip = input.chars().count().saturating_sub(MAX_VISIBLE_CHARS);
+            let visible = (field_width / CHAR_WIDTH) as usize;
+            let skip = input.chars().count().saturating_sub(visible);
             let tail = input.chars().skip(skip).collect();
             text(tail, field_x, field_y, 20.0, 400, theme.text);
         }
         None if state.input_len() > 0 => {
-            let count = state.input_len().min(MAX_DOTS);
-            let size = (DOT_SIZE + 2.0 * state.typing_energy()) * unit;
+            let max = ((field_width - field_height).max(DOT_SPACING) / DOT_SPACING) as usize;
+            let count = state.input_len().min(max);
+            let indicator = theme.typing_indicator;
+            let arrival = state.entrance();
             let first = field_x - (count - 1) as f32 * DOT_SPACING / 2.0 * unit;
-            rects.extend((0..count).map(|i| RectShape {
-                x: first + i as f32 * DOT_SPACING * unit - size / 2.0,
-                y: field_y - size / 2.0,
-                width: size,
-                height: size,
-                radius: size / 2.0,
-                fill: theme.text,
-                border_width: 0.0,
-                border: Color::TRANSPARENT,
+            rects.extend((0..count).map(|i| {
+                let is_new = i == count - 1;
+                let (mut size, mut y, mut fill) = (DOT_SIZE * unit, field_y, theme.text);
+                match indicator {
+                    TypingIndicator::Pop if is_new => size *= arrival.max(0.0),
+                    TypingIndicator::Drop if is_new => {
+                        y -= (1.0 - arrival) * 16.0 * unit;
+                        fill = fill.fade(arrival);
+                    }
+                    TypingIndicator::Pulse => size += 4.0 * state.typing_energy() * unit,
+                    _ => {}
+                }
+                RectShape {
+                    x: first + i as f32 * DOT_SPACING * unit - size / 2.0,
+                    y: y - size / 2.0,
+                    width: size,
+                    height: size,
+                    radius: size / 2.0,
+                    fill,
+                    border_width: 0.0,
+                    border: Color::TRANSPARENT,
+                }
             }));
         }
         _ => text(placeholder(state), field_x, field_y, 20.0, 400, theme.muted),
     }
 
-    let mut line_y = field_y + 60.0 * unit;
+    let mut line_y = field_y + field_height * 0.5 * unit + 32.0 * gap;
     if let Some(message) = state.message() {
         let color = if is_error { theme.error } else { theme.text };
         text(message.text.clone(), center, line_y, 18.0, 400, color);
-        line_y += 30.0 * unit;
+        line_y += 30.0 * gap.max(unit * 0.8);
     }
     if state.caps_lock() {
         text(
@@ -138,13 +168,22 @@ pub fn build_scene(
         );
     }
 
+    let mut icons = Vec::new();
+    if let Some((highlight, gear)) = menu.draw_gear(&config.settings, theme, (width, height)) {
+        rects.push(highlight);
+        icons.push(gear);
+    }
+    let overlay = shows_popover
+        .then(|| menu.draw_popover(&config.settings, theme, (width, height)))
+        .flatten();
+
     Scene {
         background: theme.background,
         backdrop,
         rects,
-        icons: Vec::new(),
+        icons,
         texts,
-        overlay: None,
+        overlay,
     }
 }
 
@@ -189,7 +228,8 @@ mod tests {
     fn scene(state: &UiState, width: u32, height: u32) -> Scene {
         build_scene(
             state,
-            &Theme::default(),
+            (&Menu::new(Vec::new()), true),
+            &Config::default(),
             &clock(),
             BackdropInputs::default(),
             width,

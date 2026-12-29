@@ -71,6 +71,10 @@ pub struct UiState {
     caps_lock: bool,
     shake: Spring,
     typing_energy: Spring,
+    /// Entrance of the newest character, from `0.0` to a settled `1.0`.
+    entrance: Spring,
+    /// Picked while the backend was busy with another user.
+    next_user: Option<String>,
 }
 
 impl UiState {
@@ -90,6 +94,8 @@ impl UiState {
             caps_lock: false,
             shake: Spring::new(0.0, 900.0, 0.25),
             typing_energy: Spring::new(0.0, 120.0, 1.0),
+            entrance: Spring::new(1.0, 600.0, 0.5),
+            next_user: None,
         };
         let action = state.begin();
         (state, action)
@@ -142,6 +148,40 @@ impl UiState {
         self.typing_energy.value.clamp(0.0, 1.0)
     }
 
+    /// How far the newest character has arrived: `0.0` to `1.0`, with some overshoot.
+    pub fn entrance(&self) -> f32 {
+        self.entrance.value
+    }
+
+    /// Logs in as somebody else. Does nothing if this mode is tied to one user.
+    pub fn select_user(&mut self, name: &str) -> Option<Action> {
+        if !self.capabilities.can_switch_user
+            || self.phase == Phase::Finished
+            || self.username() == Some(name) && self.next_user.is_none()
+        {
+            return None;
+        }
+        // The password of one user is of no use to another.
+        self.input.clear();
+        self.message = None;
+        if matches!(self.phase, Phase::Connecting | Phase::Verifying) {
+            // The backend still owes an answer, which must not be taken for the new user's.
+            self.next_user = Some(name.to_owned());
+            return None;
+        }
+        self.username = Some(name.to_owned());
+        self.begin()
+    }
+
+    /// Shows an error that does not concern the login.
+    pub fn notify(&mut self, text: &str) {
+        if self.phase != Phase::Finished {
+            self.message_is_current = false;
+            self.add_message(MessageKind::Error, text);
+            self.message_is_current = false;
+        }
+    }
+
     /// Returns whether the value changed.
     pub fn set_caps_lock(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.caps_lock, on) != on
@@ -150,10 +190,11 @@ impl UiState {
     pub fn step(&mut self, dt: f32) {
         self.shake.step(dt);
         self.typing_energy.step(dt);
+        self.entrance.step(dt);
     }
 
     pub fn is_animating(&self) -> bool {
-        !self.shake.is_settled() || !self.typing_energy.is_settled()
+        !self.shake.is_settled() || !self.typing_energy.is_settled() || !self.entrance.is_settled()
     }
 
     pub fn on_key(&mut self, key: Key) -> Option<Action> {
@@ -166,6 +207,8 @@ impl UiState {
                 if self.input.push(c) {
                     self.typing_energy.value = 1.0;
                     self.typing_energy.velocity = 0.0;
+                    self.entrance.value = 0.0;
+                    self.entrance.velocity = 0.0;
                 }
                 self.dismiss_error();
                 (self.phase == Phase::Retry).then(|| self.begin())?
@@ -185,6 +228,13 @@ impl UiState {
     }
 
     pub fn apply(&mut self, step: AuthStep) -> Option<Action> {
+        // Whatever the answer is, it was for the previous user.
+        if let Some(name) = self.next_user.take() {
+            self.input.clear();
+            self.message = None;
+            self.username = Some(name);
+            return self.begin();
+        }
         match step {
             AuthStep::Prompt { kind, message } => {
                 if kind == PromptKind::Visible {
@@ -227,6 +277,9 @@ impl UiState {
     /// Reports a backend that could not carry out a request.
     pub fn fail(&mut self, message: &str) {
         self.input.clear();
+        if let Some(name) = self.next_user.take() {
+            self.username = Some(name);
+        }
         self.message_is_current = false;
         self.add_message(MessageKind::Error, message);
         self.shake.velocity = 60.0;
@@ -425,6 +478,46 @@ mod tests {
         assert_eq!(state.visible_input(), None);
         assert_eq!(state.on_key(Key::Escape), Some(Action::Cancel));
         assert_eq!(*state.phase(), Phase::Username);
+    }
+
+    #[test]
+    fn picking_a_user_restarts_the_conversation() {
+        let begin = |name: &str| Some(Action::Begin(name.into()));
+        let (mut state, _) = UiState::new(SessionCapabilities::GREETER, None);
+        assert_eq!(state.select_user("ann"), begin("ann"));
+        // The answer for ann is still on its way.
+        assert_eq!(state.select_user("bob"), None);
+        type_text(&mut state, "early");
+        assert_eq!(state.apply(password_prompt()), begin("bob"));
+        assert_eq!(state.username(), Some("bob"));
+        assert_eq!(state.input_len(), 0);
+        state.apply(password_prompt());
+        assert_eq!(state.select_user("bob"), None);
+        type_text(&mut state, "secret");
+        assert_eq!(state.select_user("ann"), begin("ann"));
+        assert_eq!(state.input_len(), 0);
+    }
+
+    #[test]
+    fn success_for_the_previous_user_starts_no_session() {
+        let (mut state, _) = UiState::new(SessionCapabilities::GREETER, Some("ann".into()));
+        state.apply(password_prompt());
+        type_text(&mut state, "pw");
+        state.on_key(Key::Enter);
+        assert_eq!(state.select_user("bob"), None);
+        assert_eq!(
+            state.apply(AuthStep::Authenticated),
+            Some(Action::Begin("bob".into()))
+        );
+    }
+
+    #[test]
+    fn lock_mode_ignores_a_picked_user() {
+        let mut state = locked();
+        assert_eq!(state.select_user("bob"), None);
+        state.apply(password_prompt());
+        assert_eq!(state.select_user("bob"), None);
+        assert_eq!(state.username(), Some("ann"));
     }
 
     #[test]

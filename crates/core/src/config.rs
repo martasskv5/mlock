@@ -16,7 +16,9 @@ pub const CONFIG_PATH: &str = "/etc/mlock/config.toml";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: Theme,
+    pub layout: LayoutConfig,
     pub background: BackgroundConfig,
+    pub settings: SettingsConfig,
     pub lock: LockConfig,
     pub greeter: GreeterConfig,
 }
@@ -30,11 +32,28 @@ pub struct Theme {
     pub field: Color,
     pub accent: Color,
     pub error: Color,
+    /// Tint of the settings popover; its alpha is the strength of the tint.
+    pub panel: Color,
     pub font_family: String,
     /// strftime format of the large clock.
     pub clock_format: String,
     /// strftime format of the line below it; empty hides the line.
     pub date_format: String,
+    pub typing_indicator: TypingIndicator,
+}
+
+/// How the dots react to a keystroke.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypingIndicator {
+    None,
+    /// The new dot grows with a small bounce.
+    #[default]
+    Pop,
+    /// The new dot drops into place.
+    Drop,
+    /// All dots swell.
+    Pulse,
 }
 
 impl Default for Theme {
@@ -46,9 +65,77 @@ impl Default for Theme {
             field: Color::rgb8(0x1e, 0x1e, 0x2e),
             accent: Color::rgb8(0x89, 0xb4, 0xfa),
             error: Color::rgb8(0xf3, 0x8b, 0xa8),
+            panel: Color {
+                a: 0.6,
+                ..Color::rgb8(0x1e, 0x1e, 0x2e)
+            },
             font_family: "sans-serif".into(),
             clock_format: "%H:%M".into(),
             date_format: "%A, %-d %B".into(),
+            typing_indicator: TypingIndicator::default(),
+        }
+    }
+}
+
+/// Lengths are pixels on a 1080 pixel high output and scale with the real one.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutConfig {
+    /// Height of the clock's centre as a fraction of the output, `0.0` at the top.
+    pub clock_position: f32,
+    /// The same for the input field.
+    pub input_position: f32,
+    pub clock_size: f32,
+    pub date_size: f32,
+    pub input_width: f32,
+    pub input_height: f32,
+    /// Corner radius of the input field; half its height makes a pill.
+    pub input_radius: f32,
+    /// Scales the gaps between the lines of text and the input field.
+    pub spacing: f32,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            clock_position: 0.34,
+            input_position: 0.62,
+            clock_size: 128.0,
+            date_size: 26.0,
+            input_width: 340.0,
+            input_height: 56.0,
+            input_radius: 28.0,
+            spacing: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+/// The settings gear.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingsConfig {
+    pub position: Corner,
+    /// Distance from both screen edges, in the pixels of [`LayoutConfig`].
+    pub margin: f32,
+    pub icon_size: f32,
+}
+
+impl Default for SettingsConfig {
+    fn default() -> Self {
+        Self {
+            position: Corner::default(),
+            margin: 32.0,
+            icon_size: 26.0,
         }
     }
 }
@@ -103,12 +190,38 @@ impl BackgroundConfig {
 pub struct LockConfig {
     /// File name below `/etc/pam.d`.
     pub pam_service: String,
+    /// Offered to anyone in front of the locked screen.
+    pub power_actions: Vec<PowerAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerAction {
+    Suspend,
+    Reboot,
+    Poweroff,
+}
+
+impl PowerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Suspend => "Suspend",
+            Self::Reboot => "Restart",
+            Self::Poweroff => "Shut down",
+        }
+    }
+
+    /// Whether it would lose unsaved work.
+    pub fn needs_confirmation(self) -> bool {
+        self != Self::Suspend
+    }
 }
 
 impl Default for LockConfig {
     fn default() -> Self {
         Self {
             pam_service: "mlock".into(),
+            power_actions: vec![PowerAction::Suspend],
         }
     }
 }
@@ -118,8 +231,11 @@ impl Default for LockConfig {
 pub struct GreeterConfig {
     /// Skips the username prompt when set.
     pub default_user: Option<String>,
-    /// Session command started after a successful login.
+    /// Session command started after a successful login, unless another session is picked in the
+    /// settings popover.
     pub command: Vec<String>,
+    /// Put in front of the command of an X11 session, which cannot start its own X server.
+    pub x11_wrapper: Vec<String>,
     /// Extra `KEY=value` pairs for the session.
     pub env: Vec<String>,
 }
@@ -129,6 +245,7 @@ impl Default for GreeterConfig {
         Self {
             default_user: None,
             command: vec!["start-hyprland".into()],
+            x11_wrapper: vec!["startx".into(), "/usr/bin/env".into()],
             env: Vec::new(),
         }
     }
@@ -165,6 +282,24 @@ impl Config {
         for format in [&self.theme.clock_format, &self.theme.date_format] {
             if !clock::is_valid_format(format) {
                 return invalid(format!("`{format}` is not a valid time format"));
+            }
+        }
+        let layout = &self.layout;
+        let settings = &self.settings;
+        for (name, value, min, max) in [
+            ("layout.clock_position", layout.clock_position, 0.0, 1.0),
+            ("layout.input_position", layout.input_position, 0.0, 1.0),
+            ("layout.clock_size", layout.clock_size, 1.0, 600.0),
+            ("layout.date_size", layout.date_size, 1.0, 200.0),
+            ("layout.input_width", layout.input_width, 100.0, 1000.0),
+            ("layout.input_height", layout.input_height, 24.0, 200.0),
+            ("layout.input_radius", layout.input_radius, 0.0, 100.0),
+            ("layout.spacing", layout.spacing, 0.0, 5.0),
+            ("settings.margin", settings.margin, 0.0, 400.0),
+            ("settings.icon_size", settings.icon_size, 12.0, 100.0),
+        ] {
+            if !(min..=max).contains(&value) {
+                return invalid(format!("{name} must be between {min} and {max}"));
             }
         }
         let background = &self.background;
@@ -214,6 +349,13 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_gear_placement() {
+        let config = Config::parse("[settings]\nposition = \"top-left\"\nmargin = 48").unwrap();
+        assert_eq!(config.settings.position, Corner::TopLeft);
+        assert_eq!(config.settings.margin, 48.0);
+    }
+
+    #[test]
     fn rejects_bad_values() {
         for bad in [
             "[theme]\naccent = \"blue\"",
@@ -221,6 +363,11 @@ mod tests {
             "[lock]\npam_service = \"../passwd\"",
             "[greeter]\ncommand = []",
             "[background]\nkind = \"video\"",
+            "[theme]\ntyping_indicator = \"spin\"",
+            "[settings]\nposition = \"center\"",
+            "[settings]\nmargin = -1",
+            "[layout]\nspacing = nan",
+            "[lock]\npower_actions = [\"explode\"]",
             "[background]\nblur = -1.0",
             "[background]\ndim = nan",
             "[background]\nkind = \"image\"\nimage = \"wall.png\"",

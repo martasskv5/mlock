@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod clock;
 pub mod config;
 pub mod layout;
+pub mod menu;
 pub mod scene;
 pub mod secret;
 pub mod sessions;
