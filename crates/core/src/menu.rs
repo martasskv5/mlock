@@ -447,8 +447,11 @@ impl Menu {
         let geometry = self.geometry(settings, width, height);
         let unit = geometry.unit;
         let opacity = self.progress.value.clamp(0.0, 1.0);
-        // Grows out of the corner next to the gear.
-        let scale = 0.9 + 0.1 * self.progress.value;
+        // The contents are not scaled, so they wait until the card is almost large enough.
+        let content_opacity = ((opacity - 0.35) / 0.65).max(0.0);
+        // Slides and grows out of the corner next to the gear.
+        let scale = 0.96 + 0.04 * self.progress.value;
+        let slide = (1.0 - self.progress.value) * 28.0 * unit;
         let is_top = geometry.gear.y < geometry.panel.y;
         let is_left = matches!(settings.position, Corner::TopLeft | Corner::BottomLeft);
         let mut panel = geometry.panel;
@@ -460,17 +463,14 @@ impl Menu {
         if !is_top {
             panel.y += geometry.panel.height - panel.height;
         }
+        panel.y += if is_top { -slide } else { slide };
         // Text is moved but not scaled: every size in between would need its own glyphs.
         let dx = if is_left {
             0.0
         } else {
             panel.x - geometry.panel.x
         };
-        let dy = if is_top {
-            0.0
-        } else {
-            panel.y - geometry.panel.y
-        };
+        let dy = panel.y - geometry.panel.y;
 
         let mut overlay = Overlay {
             panel: RectShape {
@@ -490,7 +490,7 @@ impl Menu {
             size: size * unit,
             family: theme.font_family.clone(),
             weight,
-            color: color.fade(opacity),
+            color: color.fade(content_opacity),
             align,
         };
         let inset = 12.0 * unit;
@@ -530,12 +530,12 @@ impl Menu {
                 let position = (visible.index, index);
                 let is_focused = self.focus == Some(position);
                 if is_focused || self.hover == Target::Item(position) {
-                    let mut shape = row.shape(10.0 * unit, theme.text.fade(0.1 * opacity));
+                    let mut shape = row.shape(10.0 * unit, theme.text.fade(0.1 * content_opacity));
                     shape.x += dx;
                     shape.y += dy;
                     if is_focused {
                         shape.border_width = unit.max(1.0);
-                        shape.border = theme.accent.fade(opacity);
+                        shape.border = theme.accent.fade(content_opacity);
                     }
                     overlay.rects.push(shape);
                 }
@@ -563,7 +563,7 @@ impl Menu {
                         y: y + dy,
                         size: 16.0 * unit,
                         rotation: 0.0,
-                        color: theme.accent.fade(opacity),
+                        color: theme.accent.fade(content_opacity),
                     });
                 }
             }
@@ -770,6 +770,29 @@ mod tests {
         }
         assert!(!menu.is_visible());
         assert!(menu.draw_popover(&settings, &theme, size).is_none());
+    }
+
+    #[test]
+    fn contents_never_leave_the_card() {
+        let theme = Theme::default();
+        for position in CORNERS {
+            let settings = settings(position);
+            let mut menu = Menu::new(vec![users(3), power()]);
+            menu.toggle();
+            for _ in 0..300 {
+                menu.step(1.0 / 144.0);
+                let Some(overlay) = menu.draw_popover(&settings, &theme, (1920.0, 1080.0)) else {
+                    continue;
+                };
+                let panel = overlay.panel;
+                for text in overlay.texts.iter().filter(|t| t.color.a > 0.0) {
+                    let half = text.size / 2.0;
+                    assert!(text.y - half >= panel.y, "{position:?}");
+                    assert!(text.y + half <= panel.y + panel.height, "{position:?}");
+                    assert!(text.x > panel.x && text.x < panel.x + panel.width);
+                }
+            }
+        }
     }
 
     #[test]

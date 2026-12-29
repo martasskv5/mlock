@@ -98,7 +98,7 @@ fn main() -> Result<()> {
     for _ in 0..200 {
         settled.step(0.01);
     }
-    opening.step(0.05);
+    opening.step(0.08);
     let mut top_left = config.clone();
     top_left.settings.position = Corner::TopLeft;
     for (name, menu, config) in [
