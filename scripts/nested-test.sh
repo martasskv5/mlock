@@ -22,6 +22,8 @@ case $compositor in
 Hyprland)
     config=$dir/hyprland.lua
     quit="hyprctl dispatch 'hl.dsp.exit()'"
+    prepare="hyprctl output create wayland; sleep 0.5"
+    outputs=2
     cat >"$config" <<EOF
 hl.config({
     misc = { disable_hyprland_logo = true },
@@ -33,6 +35,8 @@ EOF
 niri)
     config=$dir/niri.kdl
     quit="niri msg action quit --skip-confirmation"
+    prepare=:
+    outputs=1
     cat >"$config" <<EOF
 hotkey-overlay { skip-at-startup; }
 spawn-at-startup "$dir/run.sh"
@@ -45,6 +49,7 @@ EOF
 esac
 cat >"$dir/run.sh" <<EOF
 #!/bin/sh
+$prepare
 status=0
 WAYLAND_DEBUG=client "$binary" $scenario >"$dir/out" 2>"$dir/wire" || status=\$?
 echo "\$status" >"$dir/status"
@@ -73,8 +78,14 @@ after=$(grep -A1 'ext_session_lock_v1[#@][0-9]*\.unlock_and_destroy' "$dir/wire"
 echo "$after"
 [ "$(echo "$after" | grep -c unlock_and_destroy)" = 1 ]
 echo "$after" | tail -n 1 | grep -q 'wl_display[#@]1\.sync'
-if grep -q 'ext_session_lock_v1[#@][0-9]*\.destroy' "$dir/wire"; then
+# "[discarded]" marks requests the client library dropped because the object was already gone.
+if grep -v discarded "$dir/wire" | grep -q 'ext_session_lock_v1[#@][0-9]*\.destroy'; then
     echo "FAILED: the lock was destroyed without unlocking"
     exit 1
 fi
-echo "PASSED $scenario on $compositor"
+surfaces=$(grep -c 'ext_session_lock_v1[#@][0-9]*\.get_lock_surface' "$dir/wire")
+if [ "$surfaces" != "$outputs" ]; then
+    echo "FAILED: $surfaces lock surfaces for $outputs outputs"
+    exit 1
+fi
+echo "PASSED $scenario on $compositor with $outputs output(s)"
