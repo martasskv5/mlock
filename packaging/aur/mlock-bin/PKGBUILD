@@ -1,5 +1,5 @@
 pkgname=mlock-bin
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc='Lockscreen for Wayland and greeter for greetd, drawn by the GPU (released binary)'
 arch=(x86_64)
@@ -22,7 +22,7 @@ provides=("mlock=$pkgver")
 conflicts=(mlock)
 options=(!strip !debug)
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/mlock-x86_64-linux.tar.gz")
-sha256sums=('c2c90a356230cd34d78256893841e90f8cca2288084ad5c9ac048ed40039d1ae')
+sha256sums=('f6240c34b9c13793c47d98eeefc412bf2af59f88cb8b8eb8bdcbd0bb2091c848')
 
 package() {
     cd mlock

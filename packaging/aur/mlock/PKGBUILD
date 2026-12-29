@@ -1,5 +1,5 @@
 pkgname=mlock
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc='Lockscreen for Wayland and greeter for greetd, drawn by the GPU'
 arch=(x86_64)
@@ -21,7 +21,7 @@ backup=(etc/mlock/config.toml
         etc/mlock/themes/pixie.toml
         etc/pam.d/mlock)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('edad3fa3673527624f8383b611610ed29442ae38f2d8c61ae4e9aa6e6f48b067')
+sha256sums=('e613f8d54581aa6b4f84986c017d2059a2261f8a5105a57f2517389ede08f69f')
 
 prepare() {
     cd "$pkgname-$pkgver"

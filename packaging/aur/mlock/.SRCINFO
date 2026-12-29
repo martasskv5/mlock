@@ -1,6 +1,6 @@
 pkgbase = mlock
 	pkgdesc = Lockscreen for Wayland and greeter for greetd, drawn by the GPU
-	pkgver = 0.2.1
+	pkgver = 0.2.2
 	pkgrel = 1
 	url = https://github.com/martasskv5/mlock
 	arch = x86_64
@@ -18,6 +18,7 @@ pkgbase = mlock
 	optdepends = cage: runs the login screen
 	optdepends = playerctl: music widget
 	optdepends = swayidle: lock after a while and before sleep
+	options = !debug
 	backup = etc/mlock/config.toml
 	backup = etc/mlock/theme.toml
 	backup = etc/mlock/themes/default.toml
@@ -25,7 +26,7 @@ pkgbase = mlock
 	backup = etc/mlock/themes/latch.toml
 	backup = etc/mlock/themes/pixie.toml
 	backup = etc/pam.d/mlock
-	source = mlock-0.2.1.tar.gz::https://github.com/martasskv5/mlock/archive/refs/tags/v0.2.1.tar.gz
-	sha256sums = edad3fa3673527624f8383b611610ed29442ae38f2d8c61ae4e9aa6e6f48b067
+	source = mlock-0.2.2.tar.gz::https://github.com/martasskv5/mlock/archive/refs/tags/v0.2.2.tar.gz
+	sha256sums = e613f8d54581aa6b4f84986c017d2059a2261f8a5105a57f2517389ede08f69f
 
 pkgname = mlock
