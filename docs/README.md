@@ -10,6 +10,8 @@ renderer and share one theme.
 - **More than a clock.** Texts from commands, images, shapes, figlet letters, frosted glass, a music card.
 - **Moving backgrounds.** Wallpapers, the blurred desktop, or shaders, including your own.
 - **Nothing left running.** mlock starts to lock, and exits after unlocking.
+- **Light.** The login screen is there in a fifth of a second and takes 83 MB, see
+  [the comparison with SDDM](performance.md).
 - **Safe by design.** It uses `ext-session-lock-v1`, so if mlock crashes the session stays locked. The
   password is checked by PAM and wiped from memory right after.
 

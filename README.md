@@ -43,6 +43,18 @@ invisible niri, which needs `weston`) that has no access to your session.
 - [Configuration reference](docs/configuration.md): every file and option
 - [Settings popover](docs/settings.md): what can be changed on the screen itself
 
+## Performance
+
+| Login screen | First frame | Memory | CPU while waiting |
+| --- | --- | --- | --- |
+| **mlock**, wallpaper | 211 ms | 83 MB | 0 % |
+| **mlock**, `aurora` shader | 211 ms | 84 MB | 3 % |
+| SDDM, Silent theme with a video | 1483 ms | 356 MB | 8 % |
+| SDDM, Silent theme with a picture | 1267 ms | 207 MB | 0 % |
+| SDDM, maldives theme | 265 ms | 128 MB | 0.2 % |
+
+Without the X server or cage behind them. [How it was measured](docs/performance.md)
+
 ## Source
 
 - `crates/core`: config, widgets, UI state machine, layout, springs, secret buffer

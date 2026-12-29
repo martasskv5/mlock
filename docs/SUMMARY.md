@@ -15,3 +15,7 @@
 - [Themes](gallery.md)
 - [Making a theme](themes.md)
 - [Configuration reference](configuration.md)
+
+# More
+
+- [Performance](performance.md)
