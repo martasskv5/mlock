@@ -18,17 +18,22 @@ pub struct Animation {
     last_input: Instant,
     /// Fades from the plain background to the configured dimming once the backdrop is ready.
     dim: Spring,
+    is_instant: bool,
 }
 
 impl Animation {
-    pub fn new(pause_after: Option<Duration>, now: Instant) -> Self {
+    /// `fade` is how long a backdrop takes to appear.
+    pub fn new(pause_after: Option<Duration>, fade: Duration, now: Instant) -> Self {
+        // The spring is almost there after 5.8 of its time constants. Shorter would be unstable.
+        let speed = 5.8 / fade.as_secs_f32().max(0.05);
         Self {
+            is_instant: fade.is_zero(),
             is_shader: false,
             pause_after,
             time: 0.0,
             last_step: now,
             last_input: now,
-            dim: Spring::new(1.0, 40.0, 1.0),
+            dim: Spring::new(1.0, speed * speed, 1.0),
         }
     }
 
@@ -36,7 +41,7 @@ impl Animation {
     pub fn reveal(&mut self, is_shader: bool, dim: f32, now: Instant) {
         self.is_shader = is_shader;
         // From the plain background, also when replacing another backdrop.
-        self.dim.value = 1.0;
+        self.dim.value = if self.is_instant { dim } else { 1.0 };
         self.dim.velocity = 0.0;
         self.dim.target = dim;
         self.last_step = now;
@@ -82,6 +87,7 @@ impl Animation {
 mod tests {
     use super::*;
 
+    const FADE: Duration = Duration::from_millis(900);
     const FRAME: Duration = Duration::from_millis(7);
 
     /// Steps until `is_running` ends or `limit` passed; returns the elapsed time.
@@ -97,7 +103,7 @@ mod tests {
     #[test]
     fn static_backdrop_stops_after_the_fade() {
         let now = Instant::now();
-        let mut animation = Animation::new(None, now);
+        let mut animation = Animation::new(None, FADE, now);
         assert!(!animation.is_running(now));
         animation.reveal(false, 0.3, now);
         assert!(run(&mut animation, now, Duration::from_secs(10)) < Duration::from_secs(4));
@@ -108,7 +114,7 @@ mod tests {
     fn shader_pauses_without_input_and_resumes() {
         let now = Instant::now();
         let limit = Duration::from_secs(5);
-        let mut animation = Animation::new(Some(limit), now);
+        let mut animation = Animation::new(Some(limit), FADE, now);
         animation.reveal(true, 0.0, now);
         let elapsed = run(&mut animation, now, limit * 2);
         assert!(elapsed >= limit && elapsed < limit + FRAME * 2);
@@ -129,7 +135,7 @@ mod tests {
     #[test]
     fn time_still_advances_after_a_week() {
         let mut now = Instant::now();
-        let mut animation = Animation::new(None, now);
+        let mut animation = Animation::new(None, FADE, now);
         animation.reveal(true, 0.0, now);
         animation.time = 604_800.0;
         for _ in 0..1000 {
@@ -142,7 +148,7 @@ mod tests {
     #[test]
     fn shader_without_a_limit_never_pauses() {
         let now = Instant::now();
-        let mut animation = Animation::new(None, now);
+        let mut animation = Animation::new(None, FADE, now);
         animation.reveal(true, 0.0, now);
         assert!(animation.is_running(now + Duration::from_secs(86_400)));
     }

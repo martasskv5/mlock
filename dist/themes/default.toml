@@ -1,4 +1,42 @@
-# Look and place of every widget. Every key is optional; these are the defaults.
+# The default look. Every key is optional; these are the defaults. Copy this file to make your own
+# theme, and name it in theme.toml.
+
+[background]
+# The first of these that is set and can be loaded is shown: image, shader, colors.background.
+# PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
+image = ""
+# "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/
+shader = ""
+# Blur radius in pixels, 0 to 200
+blur = 0.0
+# Fade towards colors.background for legibility, 0 to 1
+dim = 0.3
+# Freeze the shader after this many seconds without input; 0 never does
+pause_after = 60
+
+# The palette. Widgets refer to these names, so a different palette changes everything at once.
+# "#rrggbb", or "#rrggbbaa" with an opacity.
+[colors]
+# Behind everything, and what `dim` fades a wallpaper or shader towards
+background = "#11111b"
+text = "#cdd6f4"
+muted = "#9399b2"
+# The input field
+field = "#1e1e2e"
+accent = "#89b4fa"
+error = "#f38ba8"
+# The settings popover; the last two digits are how strongly it tints what is behind it
+panel = "#1e1e2e99"
+
+[animation]
+# 2 is twice as fast; 0 turns all of these off
+speed = 1.0
+# Milliseconds that the wallpaper or shader takes to appear
+background = 900
+# Milliseconds that the widgets take to leave after the right password, before the unlock; up to 2000
+leave = 0
+
+# Look and place of every widget.
 #
 # Lengths are pixels on a 1080p output and scale with the real one.
 #
@@ -14,6 +52,12 @@
 # weight    100 (thin) to 900 (black); 400 is regular, 700 bold. The nearest one the font has is used
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
 # shadow_*  A shadow below the text: its colour, its offset as [right, down], and how far it spreads
+# enter     How it appears, and in reverse leaves (see [animation]):
+#           effect    "none", "fade", "slide-down", "slide-up", "slide-left", "slide-right" or "zoom"
+#           delay     Milliseconds before it starts
+#           duration  Milliseconds
+#           distance  How far it slides
+#           curve     "linear", "smooth", "overshoot" or "bounce"
 
 [widgets]
 font = "sans-serif"
@@ -36,6 +80,7 @@ shadow_offset = [0, 0]
 shadow_blur = 0
 # strftime format; "%I:%M %p" is a 12-hour clock
 format = "%H:%M"
+enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 [widgets.date]
 visible = true
@@ -51,6 +96,7 @@ shadow_color = "#00000000"
 shadow_offset = [0, 0]
 shadow_blur = 0
 format = "%A, %-d %B"
+enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 [widgets.username]
 visible = true
@@ -65,6 +111,7 @@ color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
 shadow_blur = 0
+enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 # Errors, notices and the Caps Lock warning
 [widgets.message]
@@ -82,6 +129,7 @@ shadow_offset = [0, 0]
 shadow_blur = 0
 error_color = "error"
 caps_lock_color = "muted"
+enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 [widgets.input]
 # true hides the password field until you type, and again when it is empty
@@ -111,6 +159,7 @@ dot_size = 10
 dot_spacing = 20
 # How the dots react to a keystroke: "pop", "drop", "pulse" or "none"
 typing_indicator = "pop"
+enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 # The settings gear and its popover
 [widgets.settings]
@@ -132,6 +181,7 @@ active_color = "text"
 font = ""
 # Corner radius of the popover
 radius = 18
+enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 # More texts, as many as you like, each with a name of its own. They have the same options as the date,
 # and can be anchored to "clock" or "input" too. Instead of a `format` they can show the output of a

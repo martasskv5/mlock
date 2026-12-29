@@ -9,6 +9,7 @@ pub mod colors;
 pub mod config;
 pub mod layout;
 pub mod menu;
+pub mod motion;
 pub mod scene;
 pub mod secret;
 pub mod sessions;

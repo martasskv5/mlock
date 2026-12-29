@@ -113,7 +113,8 @@ fn main() -> Result<()> {
 
 fn lock(config: &Path) -> Result<()> {
     // The gear opens the popover; the third background is always a shader.
-    let (mut config, errors) = Config::load(&[config], None);
+    let home = std::env::home_dir();
+    let (mut config, errors) = Config::load(&[config], home.as_deref());
     ensure!(errors.is_empty(), "{errors:?}");
     let lines: &[_] = if config.widgets.settings.visible {
         &["ab\n", "@", "vvv\n", "!", "abc\n"]

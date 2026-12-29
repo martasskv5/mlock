@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{clock, colors::ColorRef};
+use crate::{clock, colors::ColorRef, motion::Enter};
 
 /// Where a widget is placed. Its own matching point is put there: `top-left` aligns the top left
 /// corner of the widget with that of the screen.
@@ -108,6 +108,8 @@ pub struct TextStyle<'a> {
     pub shadow_color: ColorRef,
     pub shadow_offset: [f32; 2],
     pub shadow_blur: f32,
+    /// `None` if the caller animates it.
+    pub enter: Option<&'a Enter>,
 }
 
 macro_rules! text_widget {
@@ -136,6 +138,7 @@ macro_rules! text_widget {
                 shadow_offset: [f32; 2] = [0.0, 0.0],
                 /// How far the shadow spreads.
                 shadow_blur: f32 = 0.0,
+                enter: Enter = Enter::default(),
                 $($(#[$field_meta])* $field: $type = $default,)*
             }
         }
@@ -155,6 +158,7 @@ macro_rules! text_widget {
                     shadow_color: self.shadow_color,
                     shadow_offset: self.shadow_offset,
                     shadow_blur: self.shadow_blur,
+                    enter: Some(&self.enter),
                 }
             }
         }
@@ -243,6 +247,7 @@ config! {
         /// Between the centres of two dots.
         dot_spacing: f32 = 20.0,
         typing_indicator: TypingIndicator = TypingIndicator::default(),
+        enter: Enter = Enter::default(),
     }
 }
 
@@ -266,6 +271,8 @@ config! {
         font: String = String::new(),
         /// Corner radius of the popover.
         radius: f32 = 18.0,
+        /// Of the gear.
+        enter: Enter = Enter::default(),
     }
 }
 
@@ -306,6 +313,33 @@ impl Widgets {
             self.font(&self.settings.font),
         ];
         widgets.into_iter().chain(labels).collect()
+    }
+
+    fn enters(&self) -> impl Iterator<Item = (String, &Enter)> {
+        let widgets = [
+            ("clock", &self.clock.enter),
+            ("date", &self.date.enter),
+            ("username", &self.username.enter),
+            ("message", &self.message.enter),
+            ("input", &self.input.enter),
+            ("settings", &self.settings.enter),
+        ];
+        let labels = self
+            .labels
+            .iter()
+            .map(|(name, label)| (format!("labels.{name}"), &label.enter));
+        widgets
+            .into_iter()
+            .map(|(name, enter)| (name.to_owned(), enter))
+            .chain(labels)
+    }
+
+    /// Milliseconds until every widget is at rest, at normal speed.
+    pub fn entrance_end(&self) -> u32 {
+        self.enters()
+            .map(|(_, enter)| enter.end())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Returns what is wrong.
@@ -393,6 +427,18 @@ impl Widgets {
             ]
             .map(|(name, value, min, max)| (name.to_owned(), value, min, max)),
         );
+        for (name, enter) in self.enters() {
+            limits.extend([
+                (format!("{name}.enter.delay"), enter.delay as f32, 0.0, 6e4),
+                (
+                    format!("{name}.enter.duration"),
+                    enter.duration as f32,
+                    0.0,
+                    6e4,
+                ),
+                (format!("{name}.enter.distance"), enter.distance, 0.0, 1e4),
+            ]);
+        }
         for (name, value, min, max) in limits {
             if !(min..=max).contains(&value) {
                 return Err(format!("widgets.{name} must be between {min} and {max}"));

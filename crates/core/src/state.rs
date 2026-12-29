@@ -77,6 +77,10 @@ pub struct UiState {
     field_presence: Spring,
     /// Whether the last attempt failed and nothing was typed since.
     failed: bool,
+    /// Seconds of drawing so far.
+    age: f32,
+    /// Seconds since the widgets began to leave.
+    leaving: Option<f32>,
     /// Picked while the backend was busy with another user.
     next_user: Option<String>,
 }
@@ -101,6 +105,8 @@ impl UiState {
             entrance: Spring::new(1.0, 600.0, 0.5),
             field_presence: Spring::new(0.0, 400.0, 1.0),
             failed: false,
+            age: 0.0,
+            leaving: None,
             next_user: None,
         };
         let action = state.begin();
@@ -184,6 +190,21 @@ impl UiState {
         !waits_for_password || self.failed || !self.input.is_empty()
     }
 
+    /// Seconds since the first frame, for the entrance of the widgets.
+    pub fn age(&self) -> f32 {
+        self.age
+    }
+
+    /// Seconds since [`Self::leave`].
+    pub fn leaving(&self) -> Option<f32> {
+        self.leaving
+    }
+
+    /// Lets the widgets leave, until a failure brings them back.
+    pub fn leave(&mut self) {
+        self.leaving = Some(0.0);
+    }
+
     /// Logs in as somebody else. Does nothing if this mode is tied to one user.
     pub fn select_user(&mut self, name: &str) -> Option<Action> {
         if !self.capabilities.can_switch_user
@@ -220,6 +241,12 @@ impl UiState {
     }
 
     pub fn step(&mut self, dt: f32) {
+        // Loading and pauses between frames must not swallow the entrance.
+        let visible = dt.clamp(0.0, 0.1);
+        self.age += visible;
+        if let Some(leaving) = &mut self.leaving {
+            *leaving += visible;
+        }
         self.shake.step(dt);
         self.typing_energy.step(dt);
         self.entrance.step(dt);
@@ -232,6 +259,7 @@ impl UiState {
             || !self.typing_energy.is_settled()
             || !self.entrance.is_settled()
             || !self.field_presence.is_settled()
+            || self.leaving.is_some()
             || self.field_presence.target != f32::from(self.needs_field())
     }
 
@@ -320,6 +348,7 @@ impl UiState {
         if let Some(name) = self.next_user.take() {
             self.username = Some(name);
         }
+        self.leaving = None;
         self.message_is_current = false;
         self.add_message(MessageKind::Error, message);
         self.shake.velocity = 60.0;

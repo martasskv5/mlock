@@ -66,8 +66,15 @@ impl CachedText {
     }
 }
 
-/// The installed family called `name`, ignoring case, spaces, hyphens and underscores.
-pub(crate) fn find_family<'a>(db: &'a Database, name: &str) -> Option<&'a str> {
+/// The first installed family of the comma-separated `names`, ignoring case, spaces, hyphens,
+/// underscores and a final "Regular", which other programs take as the style.
+pub(crate) fn find_family<'a>(db: &'a Database, names: &str) -> Option<&'a str> {
+    names
+        .split(',')
+        .find_map(|name| find_single_family(db, name.trim()))
+}
+
+fn find_single_family<'a>(db: &'a Database, name: &str) -> Option<&'a str> {
     let name = match name {
         "sans-serif" => db.family_name(&Family::SansSerif),
         "serif" => db.family_name(&Family::Serif),
@@ -85,10 +92,12 @@ pub(crate) fn find_family<'a>(db: &'a Database, name: &str) -> Option<&'a str> {
             .flat_map(|face| &face.families)
             .map(|(family, _)| family.as_str())
     };
+    let find = |wanted: &str| families().find(|family| simplify(family) == wanted);
     let wanted = simplify(name);
     families()
         .find(|family| *family == name)
-        .or_else(|| families().find(|family| simplify(family) == wanted))
+        .or_else(|| find(&wanted))
+        .or_else(|| find(wanted.strip_suffix("regular")?))
 }
 
 /// cosmic-text passes over a family that lacks the exact weight, so ask for one that it has.
@@ -139,7 +148,13 @@ mod tests {
     #[test]
     fn finds_families_by_similar_names() {
         let db = database(&[(400, Style::Normal)]);
-        for name in ["Some Soft", "somesoft", "SomeSoft", "some-soft"] {
+        for name in [
+            "Some Soft",
+            "somesoft",
+            "some-soft",
+            "Some Soft Regular",
+            "Other, Some Soft",
+        ] {
             assert_eq!(find_family(&db, name), Some("Some Soft"), "{name}");
         }
         assert_eq!(find_family(&db, "Some"), None);

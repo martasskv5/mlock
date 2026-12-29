@@ -1,0 +1,3 @@
+# The theme in use. A script can change it by writing this one line:
+#   echo 'include = ["themes/pixie.toml"]' > ~/.config/mlock/theme.toml
+include = ["themes/default.toml"]

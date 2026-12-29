@@ -26,7 +26,7 @@ fn main() -> Result<()> {
     );
     let config = match std::env::args().nth(2) {
         Some(path) => {
-            let (config, errors) = Config::load(&[path.as_ref()], None);
+            let (config, errors) = Config::load(&[path.as_ref()], std::env::home_dir().as_deref());
             ensure!(errors.is_empty(), "{errors:?}");
             config
         }
@@ -49,6 +49,26 @@ fn main() -> Result<()> {
     };
     let (mut lock, _) = UiState::new(SessionCapabilities::LOCK, Some("alice".into()));
     lock.apply(prompt());
+    // How the widgets enter.
+    for index in 0..6 {
+        let scene = build_scene(
+            &lock,
+            (&no_menu, false),
+            &config,
+            &live,
+            BackdropInputs::default(),
+            1920,
+            1080,
+        );
+        write_ppm(
+            &dir.join(format!("enter-{index}.ppm")),
+            &renderer.render_to_image(&scene, 1920, 1080)?,
+            1920,
+            1080,
+        )?;
+        (0..2).for_each(|_| lock.step(0.1));
+    }
+    (0..200).for_each(|_| lock.step(0.1));
     let mut save = |name: &str, state: &UiState, inputs, width, height| -> Result<()> {
         let scene = build_scene(
             state,
@@ -77,7 +97,8 @@ fn main() -> Result<()> {
     });
     lock.set_caps_lock(true);
     save("denied", &lock, plain, 1920, 1080)?;
-    let (greeter, _) = UiState::new(SessionCapabilities::GREETER, None);
+    let (mut greeter, _) = UiState::new(SessionCapabilities::GREETER, None);
+    (0..200).for_each(|_| greeter.step(0.1));
     save("greeter", &greeter, plain, 1920, 1080)?;
 
     let animated = BackdropInputs {

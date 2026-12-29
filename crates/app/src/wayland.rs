@@ -137,7 +137,11 @@ pub fn run(
         mode,
         live: LiveTexts::now(&config.widgets, &BTreeMap::new()),
         label_outputs: BTreeMap::new(),
-        animation: Animation::new(config.background.pause_after(), Instant::now()),
+        animation: Animation::new(
+            config.background.pause_after(),
+            config.animation.background(),
+            Instant::now(),
+        ),
         config,
         state,
         menu,
@@ -357,15 +361,46 @@ impl App {
             Some(Action::Begin(username)) => Request::Begin(username),
             Some(Action::Respond(response)) => Request::Respond(response),
             Some(Action::Cancel) => Request::Cancel,
-            Some(Action::Finish) if self.mode == Mode::Lock => return self.unlock(),
-            Some(Action::Finish) => {
-                let launch = self.launches[self.launch].clone();
-                Request::StartSession {
-                    command: launch.command,
-                    env: launch.env,
-                }
-            }
+            Some(Action::Finish) => return self.leave(),
         };
+        self.request(request);
+    }
+
+    /// Animates the widgets away before finishing, if configured.
+    fn leave(&mut self) {
+        let duration = self.config.animation.leave();
+        if duration.is_zero() {
+            return self.finish();
+        }
+        // A timer, because frames stop while the monitor is off.
+        let timer = self
+            .loop_handle
+            .insert_source(Timer::from_duration(duration), |_, _, app| {
+                app.finish();
+                TimeoutAction::Drop
+            });
+        match timer {
+            Ok(_) => self.state.leave(),
+            Err(error) => {
+                log::error!("{error}; not animating");
+                self.finish();
+            }
+        }
+    }
+
+    /// Reached solely through `Action::Finish`, so only after a successful authentication.
+    fn finish(&mut self) {
+        if self.mode == Mode::Lock {
+            return self.unlock();
+        }
+        let launch = self.launches[self.launch].clone();
+        self.request(Request::StartSession {
+            command: launch.command,
+            env: launch.env,
+        });
+    }
+
+    fn request(&mut self, request: Request) {
         if self.requests.send(request).is_err() {
             self.state.fail("The authentication thread stopped");
         }
@@ -935,7 +970,10 @@ impl CompositorHandler for App {
         self.views[index].frame_pending = false;
         self.views[index].callback_requested = false;
         // Checked before stepping, so the settled end of an animation is drawn too.
+        let entrance = self.config.widgets.entrance_end() as f32 / 1000.0;
         let animating = self.state.is_animating()
+            || (self.config.animation.speed > 0.0
+                && self.state.age() * self.config.animation.speed < entrance)
             || self.menu.is_animating()
             || self.animation.is_running(Instant::now());
         if animating {

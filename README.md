@@ -23,7 +23,8 @@ invisible niri, which needs `weston`) that has no access to your session.
 cargo build --release
 sudo install -Dm755 target/release/mlock /usr/local/bin/mlock
 sudo install -Dm644 dist/pam.d/mlock /etc/pam.d/mlock
-sudo install -Dm644 -t /etc/mlock dist/config.toml dist/colors.toml dist/widgets.toml
+sudo install -Dm644 -t /etc/mlock dist/config.toml dist/theme.toml
+sudo install -Dm644 -t /etc/mlock/themes dist/themes/*.toml
 sudo install -Dm644 dist/tmpfiles.d/mlock.conf /etc/tmpfiles.d/mlock.conf
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/mlock.conf
 ```
@@ -105,14 +106,23 @@ sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && s
 
 | File | Contents |
 | --- | --- |
-| [config.toml](dist/config.toml) | The master file: which other files to include, the background, the lockscreen and the greeter |
-| [colors.toml](dist/colors.toml) | The palette |
-| [widgets.toml](dist/widgets.toml) | Place, scale, opacity, font, size, weight and colours of the clock, date, username, input field, message and settings gear |
+| [config.toml](dist/config.toml) | The lockscreen and the greeter |
+| [theme.toml](dist/theme.toml) | One line that names the theme in use |
+| [themes/default.toml](dist/themes/default.toml) | A theme: background, palette, animations and widgets |
+| [themes/pixie.toml](dist/themes/pixie.toml) | Another one, after a hyprlock theme |
 
-They list every option with its default. The split is only a convention: `include` in the master file
-names the others, any section may be in any file, and the master file wins. A misspelled option makes
-the preview fail with the line number; the lockscreen and the greeter leave that file out, log the
-mistake and use the rest.
+They list every option with its default. The files find each other through `include`: `config.toml`
+includes `theme.toml`, which includes the theme. An including file wins over what it includes. A theme
+can include others too, for example to share a palette. A misspelled option makes the preview fail
+with the line number; the lockscreen and the greeter leave that file out, log the mistake and use the
+rest.
+
+To make a theme, copy `themes/default.toml` and keep what you change. To switch, from a script too,
+write `theme.toml` anew; the next lock uses it:
+
+```sh
+echo 'include = ["themes/pixie.toml"]' > ~/.config/mlock/theme.toml
+```
 
 A big clock in the top left corner with the date below it, for example:
 
@@ -131,20 +141,28 @@ font = "Noto Serif"
 
 `[widgets.labels.NAME]` adds more texts: times, or the output of a command such as the weather.
 
-[dist/themes](dist/themes) has complete looks in one file. To use one, copy it next to your master file
-and include it instead of the other two: `include = ["themes/pixie.toml"]`. `blur` and `dim` in the
-master file win over the theme's, so remove them there.
+Every widget has an `enter` animation, for example a clock that flies in from the top and a date that
+follows:
+
+```toml
+[widgets.clock]
+enter = { effect = "slide-down", distance = 420, duration = 900, curve = "overshoot" }
+
+[widgets.date]
+enter = { effect = "fade", delay = 800 }
+```
 
 - `/etc/mlock/config.toml` is for the greeter and the lockscreen.
 - `~/.config/mlock/config.toml` is for the lockscreen and overrides single keys of the other one, so
-  it and the files it includes may contain only what you change. Symlinks into a dotfiles repository
+  it may contain only what you change. If it includes a theme, that replaces the theme of `/etc`. Symlinks into a dotfiles repository
   are fine; if you link single files instead of the directory, link the included ones too.
 
 The greeter runs as another user before you log in and cannot read your home directory, so a symlink
 from `/etc` does not work either. To give it your look, copy the files after changing them:
 
 ```sh
-sudo install -Dm644 -t /etc/mlock ~/.config/mlock/*.toml
+sudo install -Dm644 -t /etc/mlock ~/.config/mlock/{config,theme}.toml
+sudo install -Dm644 -t /etc/mlock/themes ~/.config/mlock/themes/*.toml
 ```
 
 Fonts in `~/.local/share/fonts` are missing there for the same reason; install them in
@@ -164,14 +182,14 @@ Typing still goes to the password field while it is open.
   `/var/lib/mlock/state.toml`. `Escape` in the empty password field lets you type another name.
 - The lockscreen offers the backgrounds, the keyboard layouts and the `lock.power_actions`. A
   background picked there is kept in `~/.local/state/mlock/state.toml` until you pick another one or
-  change `[background]` in the configuration file.
+  change `[background]` or the theme.
   Layouts appear if there is more than one and the compositor is Hyprland or niri. Only `suspend`
   is enabled by default, because these actions need no password; `reboot` and `poweroff` must be
   pressed twice.
 
 ## Backgrounds
 
-Set in `[background]`; try it with `--preview`. The first of these that is set and can be loaded is
+Set in `[background]` of the theme; try it with `--preview`. The first of these that is set and can be loaded is
 shown:
 
 1. `image`: a PNG, JPEG or WebP. Put it where the `greeter` user can read it too, such as
@@ -191,7 +209,7 @@ shown:
 
 3. `colors.background`: the plain colour.
 
-If `~/.config/mlock/config.toml` sets `image` or `shader`, both of `/etc/mlock/config.toml` are ignored.
+If a file sets `image` or `shader`, it replaces both of the files it overrides.
 If something cannot be loaded, the screen says so and shows the next one.
 
 `dim` fades either one towards `colors.background`. After its fade-in a wallpaper is redrawn

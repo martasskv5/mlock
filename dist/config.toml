@@ -1,25 +1,11 @@
 # mlock's master file. Every key is optional; these are the defaults.
 #
 # /etc/mlock/config.toml         the greeter and the lockscreen
-# ~/.config/mlock/config.toml    the lockscreen; overrides single keys of the files above
+# ~/.config/mlock/config.toml    the lockscreen; overrides single keys of the file above
 
 # More files, relative to this one or starting with ~/. Later ones override earlier ones, and this
-# file overrides them all. Each may contain any section.
-include = ["colors.toml", "widgets.toml"]
-
-[background]
-# The first of these that is set and can be loaded is shown: image, shader, colors.background.
-# Setting either one in ~/.config/mlock/config.toml replaces both of /etc/mlock/config.toml.
-# PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
-image = ""
-# "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/
-shader = ""
-# Blur radius in pixels, 0 to 200
-blur = 0.0
-# Fade towards colors.background for legibility, 0 to 1
-dim = 0.3
-# Freeze the shader after this many seconds without input; 0 never does
-pause_after = 60
+# file overrides them all, so leave the look to the theme. theme.toml only names the theme in use.
+include = ["theme.toml"]
 
 [lock]
 # File name below /etc/pam.d

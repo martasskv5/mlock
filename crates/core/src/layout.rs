@@ -8,6 +8,7 @@ use crate::{
     colors::ColorRef,
     config::Config,
     menu::Menu,
+    motion::{Enter, Motion},
     scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
     state::{Phase, UiState},
     widgets::{Anchor, Label, TextStyle, TypingIndicator, Widgets},
@@ -160,9 +161,33 @@ pub fn build_scene(
             )
             .unwrap_or(middle),
     };
-    let mut text = |text: String, style: &TextStyle, spot: Spot, color: Color| {
+    let motion = |enter: &Enter| {
+        let animation = &config.animation;
+        if animation.speed <= 0.0 {
+            return Motion::REST;
+        }
+        let leaving = state.leaving().map_or(0.0, |seconds| {
+            let duration = animation.leave().as_secs_f32().max(0.001);
+            (seconds / duration).min(1.0)
+        });
+        let Motion {
+            opacity,
+            offset: [x, y],
+            scale,
+        } = enter.motion(state.age() * 1000.0 * animation.speed, leaving);
+        Motion {
+            opacity,
+            offset: [x * unit, y * unit],
+            scale,
+        }
+    };
+    let mut text = |text: String, style: &TextStyle, mut spot: Spot, color: Color| {
         if style.visible && !text.is_empty() {
-            let opacity = style.opacity * widgets.opacity;
+            let motion = style.enter.map_or(Motion::REST, motion);
+            spot.x += motion.offset[0];
+            spot.y += motion.offset[1];
+            spot.scale *= motion.scale;
+            let opacity = style.opacity * widgets.opacity * motion.opacity;
             let run = TextRun {
                 text,
                 x: spot.x,
@@ -204,9 +229,20 @@ pub fn build_scene(
     } else {
         1.0
     };
+    // What is typed must show at once.
+    let field_motion = if state.input_len() > 0 {
+        Motion::REST
+    } else {
+        motion(&input.enter)
+    };
+    let presence = presence * field_motion.opacity;
     let field_opacity = input.opacity * presence * widgets.opacity;
+    let field_unit = field_unit * field_motion.scale;
+    let (field_width, field_height) = (input.width * field_unit, input.height * field_unit);
     let field = Spot {
-        x: field_spot.x + state.shake() * 14.0 * field_unit,
+        x: field_spot.x + field_motion.offset[0] + state.shake() * 14.0 * field_unit,
+        y: field_spot.y + field_motion.offset[1],
+        scale: field_spot.scale * field_motion.scale,
         ..field_spot
     };
     let is_error = matches!(state.message(), Some(m) if m.kind == MessageKind::Error);
@@ -242,6 +278,7 @@ pub fn build_scene(
         shadow_color: ColorRef::TRANSPARENT,
         shadow_offset: [0.0; 2],
         shadow_blur: 0.0,
+        enter: None,
     };
     match state.visible_input() {
         Some(typed) if !typed.is_empty() => {
@@ -311,7 +348,16 @@ pub fn build_scene(
     }
 
     let mut icons = Vec::new();
-    if let Some((highlight, gear)) = menu.draw_gear(config, (width, height)) {
+    if let Some((mut highlight, mut gear)) = menu.draw_gear(config, (width, height)) {
+        let motion = motion(&widgets.settings.enter);
+        let [x, y] = motion.offset;
+        highlight.x += x;
+        highlight.y += y;
+        highlight.fill = highlight.fill.fade(motion.opacity);
+        gear.x += x;
+        gear.y += y;
+        gear.size *= motion.scale;
+        gear.color = gear.color.fade(motion.opacity);
         rects.push(highlight);
         icons.push(gear);
     }
@@ -402,10 +448,14 @@ mod tests {
     }
 
     fn scene_with(state: &UiState, config: &str, width: u32, height: u32) -> Scene {
+        let mut config = Config::parse(config, None).unwrap();
+        if !config.widgets.labels.contains_key("animated") {
+            config.animation.speed = 0.0;
+        }
         build_scene(
             state,
             (&Menu::new(Vec::new()), true),
-            &Config::parse(config, None).unwrap(),
+            &config,
             &clock(),
             BackdropInputs::default(),
             width,
@@ -564,5 +614,36 @@ mod tests {
         for run in copies {
             assert!((run.x - text.x - 4.0).hypot(run.y - text.y - 6.0) < 20.0);
         }
+    }
+
+    #[test]
+    fn widgets_enter_in_turn_and_leave_together() {
+        let config = "[animation]\nleave = 200\n[widgets.clock.enter]\n\
+            effect = \"slide-down\"\ndistance = 300\n[widgets.username.enter]\ndelay = 1000\n\
+            [widgets.labels.animated]\nvisible = false";
+        let mut state = state_with_input(PromptKind::Secret, "");
+        let look = |state: &UiState| {
+            let scene = scene_with(state, config, 1920, 1080);
+            let (clock, name) = (find(&scene, "12:34"), find(&scene, "ann"));
+            (clock.y, clock.color.a, name.color.a, scene.rects[0].fill.a)
+        };
+        assert_eq!(look(&state), (367.0 - 300.0, 0.0, 0.0, 0.0));
+        (0..70).for_each(|_| state.step(0.01));
+        assert_eq!(look(&state), (367.0, 1.0, 0.0, 1.0));
+        (0..100).for_each(|_| state.step(0.01));
+        assert_eq!(look(&state), (367.0, 1.0, 1.0, 1.0));
+        state.leave();
+        (0..30).for_each(|_| state.step(0.01));
+        assert_eq!(look(&state), (67.0, 0.0, 0.0, 0.0));
+        state.fail("The session did not start");
+        assert_eq!(look(&state).1, 1.0);
+    }
+
+    #[test]
+    fn typing_does_not_wait_for_the_entrance() {
+        let config = "[widgets.input.enter]\ndelay = 9000\n[widgets.labels.animated]";
+        let state = state_with_input(PromptKind::Secret, "abc");
+        let scene = scene_with(&state, config, 1920, 1080);
+        assert_eq!(scene.rects[0].fill.a, 1.0);
     }
 }

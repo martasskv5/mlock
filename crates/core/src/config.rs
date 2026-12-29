@@ -8,7 +8,10 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{colors::Colors, widgets::Widgets};
+use crate::{colors::Colors, motion::AnimationConfig, widgets::Widgets};
+
+/// Enough for config.toml, theme.toml, a theme and its parts.
+const MAX_INCLUDE_DEPTH: usize = 5;
 
 pub const CONFIG_PATH: &str = "/etc/mlock/config.toml";
 
@@ -19,6 +22,7 @@ pub struct Config {
     pub include: Vec<PathBuf>,
     pub background: BackgroundConfig,
     pub colors: Colors,
+    pub animation: AnimationConfig,
     pub widgets: Widgets,
     pub lock: LockConfig,
     pub greeter: GreeterConfig,
@@ -140,8 +144,8 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error("invalid config: {0}")]
     Invalid(String),
-    #[error("included files cannot include others")]
-    NestedInclude,
+    #[error("too many files including each other; does one include itself?")]
+    IncludeDepth,
     #[error("{}: {error}", path.display())]
     File {
         path: PathBuf,
@@ -159,26 +163,16 @@ impl Config {
         let mut merged = toml::Table::new();
         let mut errors = Vec::new();
         for path in paths {
-            let (own, include) = match read_layer(path, home) {
-                Ok(layer) => layer,
-                Err(ConfigError::Read(e)) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    errors.push(error.in_file(path));
-                    continue;
-                }
+            let Some(layer) = read_tree(path, home, 0, &mut errors) else {
+                continue;
             };
-            let dir = path.parent().unwrap_or(Path::new(""));
-            for path in include {
-                let path = dir.join(expand_home(&path, home));
-                match read_layer(&path, home) {
-                    Ok((_, nested)) if !nested.is_empty() => {
-                        errors.push(ConfigError::NestedInclude.in_file(&path));
-                    }
-                    Ok((layer, _)) => merge_layer(&mut merged, layer),
-                    Err(error) => errors.push(error.in_file(&path)),
+            if layer.has_theme {
+                // A theme replaces the look of the earlier files instead of mixing with it.
+                for section in ["animation", "background", "colors", "widgets"] {
+                    merged.remove(section);
                 }
             }
-            merge_layer(&mut merged, own);
+            merge_layer(&mut merged, layer.table);
         }
         let config = merged
             .try_into()
@@ -209,6 +203,20 @@ impl Config {
 
     fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |message: String| Err(ConfigError::Invalid(message));
+        let animation = &self.animation;
+        for (name, value, max) in [
+            ("speed", animation.speed, 100.0),
+            ("background", animation.background as f32, 10_000.0),
+            // Nobody should have to wait long for their session.
+            ("leave", animation.leave as f32, 2000.0),
+        ] {
+            if !(0.0..=max).contains(&value) || (name == "speed" && value > 0.0 && value < 0.1) {
+                return Err(ConfigError::Invalid(format!(
+                    "animation.{name} must be between {} and {max}",
+                    if name == "speed" { "0.1 (or 0)" } else { "0" },
+                )));
+            }
+        }
         self.widgets.validate().map_err(ConfigError::Invalid)?;
         let background = &self.background;
         if !(0.0..=200.0).contains(&background.blur) {
@@ -239,6 +247,52 @@ impl ConfigError {
             error: Box::new(self),
         }
     }
+}
+
+/// A file together with what it includes.
+struct Layer {
+    table: toml::Table,
+    /// Whether any included file could be read.
+    has_theme: bool,
+}
+
+/// Returns `None` if the file itself is unusable. Reports all mistakes, but not that a file nobody
+/// includes is missing.
+fn read_tree(
+    path: &Path,
+    home: Option<&Path>,
+    depth: usize,
+    errors: &mut Vec<ConfigError>,
+) -> Option<Layer> {
+    if depth > MAX_INCLUDE_DEPTH {
+        errors.push(ConfigError::IncludeDepth.in_file(path));
+        return None;
+    }
+    let (own, include) = match read_layer(path, home) {
+        Ok(layer) => layer,
+        Err(ConfigError::Read(e)) if depth == 0 && e.kind() == io::ErrorKind::NotFound => {
+            return None;
+        }
+        Err(error) => {
+            errors.push(error.in_file(path));
+            return None;
+        }
+    };
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut layer = Layer {
+        table: toml::Table::new(),
+        has_theme: false,
+    };
+    for path in include {
+        let path = dir.join(expand_home(&path, home));
+        if let Some(included) = read_tree(&path, home, depth + 1, errors) {
+            merge_layer(&mut layer.table, included.table);
+            // A file of nothing but broken includes is no theme.
+            layer.has_theme |= included.has_theme || !layer.table.is_empty();
+        }
+    }
+    merge_layer(&mut layer.table, own);
+    Some(layer)
 }
 
 /// Returns the content without its `include` and that separately.
@@ -327,9 +381,8 @@ mod tests {
     fn shipped_themes_are_valid() {
         let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/themes"));
         for entry in std::fs::read_dir(dir).unwrap() {
-            let (config, errors) = Config::load(&[&entry.unwrap().path()], None);
+            let (_, errors) = Config::load(&[&entry.unwrap().path()], None);
             assert!(errors.is_empty(), "{errors:?}");
-            assert_ne!(config, Config::default());
         }
     }
 
@@ -339,14 +392,14 @@ mod tests {
             let table: toml::Table = toml::from_str(text).unwrap();
             table["widgets"].as_table().unwrap().clone()
         };
-        let shipped = count(include_str!("../../../dist/widgets.toml"));
+        let shipped = count(include_str!("../../../dist/themes/default.toml"));
         for (name, options) in [
-            ("clock", 13),
-            ("date", 13),
-            ("username", 12),
-            ("message", 14),
-            ("input", 22),
-            ("settings", 10),
+            ("clock", 14),
+            ("date", 14),
+            ("username", 13),
+            ("message", 15),
+            ("input", 23),
+            ("settings", 11),
         ] {
             assert_eq!(shipped[name].as_table().unwrap().len(), options, "{name}");
         }
@@ -392,15 +445,40 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_replaces_the_look_of_earlier_files() {
+        let files = [
+            ("system", "include = [\"a\"]\n[lock]\npam_service = \"x\""),
+            (
+                "a",
+                "[widgets.labels.extra]\nformat = \"%H\"\n[widgets]\nscale = 2",
+            ),
+            ("user", "include = [\"theme\"]"),
+            ("theme", "include = [\"b\"]"),
+            ("b", "[widgets]\nopacity = 0.5"),
+            ("broken", "include = [\"gone\"]"),
+            ("tweak", "[widgets]\nopacity = 0.5"),
+        ];
+        let (config, errors) = load(&files, &["system", "user"]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(config.widgets.labels.is_empty());
+        assert_eq!((config.widgets.scale, config.widgets.opacity), (1.0, 0.5));
+        assert_eq!(config.lock.pam_service, "x");
+        let (config, errors) = load(&files, &["system", "broken"]);
+        assert_eq!((config.widgets.scale, errors.len()), (2.0, 1));
+        let config = load(&files, &["system", "tweak"]).0;
+        assert_eq!((config.widgets.scale, config.widgets.opacity), (2.0, 0.5));
+    }
+
+    #[test]
     fn only_the_file_with_a_mistake_is_left_out() {
         let files = [
             (
                 "main",
-                "include = [\"colors\", \"widgets\", \"gone\", \"nested\"]\n[background]\ndim = 0.5",
+                "include = [\"colors\", \"widgets\", \"gone\", \"loop\"]\n[background]\ndim = 0.5",
             ),
             ("colors", "[colors]\nacent = \"#ffffff\""),
             ("widgets", "[widgets]\nscale = 2"),
-            ("nested", "include = [\"colors\"]\n[widgets]\nscale = 3"),
+            ("loop", "include = [\"loop\"]\n[widgets]\nopacity = 0.5"),
         ];
         let (config, errors) = load(&files, &["main"]);
         assert_eq!(config.background.dim, 0.5);
@@ -409,7 +487,8 @@ mod tests {
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[0].contains("/colors: ") && errors[0].contains("line 2"));
         assert!(errors[1].contains("/gone: "));
-        assert!(errors[2].contains("/nested: "));
+        assert!(errors[2].contains("/loop: ") && errors[2].contains("include itself"));
+        assert_eq!(config.widgets.opacity, 0.5);
     }
 
     #[test]
@@ -466,6 +545,11 @@ mod tests {
             "[widgets.settings]\nanchor = \"center\"",
             "[widgets.settings]\nmargin = -1",
             "[widgets]\nscale = 0",
+            "[widgets.clock.enter]\neffect = \"spin\"",
+            "[widgets.clock.enter]\ndistance = -1",
+            "[animation]\nspeed = -1",
+            "[animation]\nspeed = 0.01",
+            "[animation]\nleave = 5000",
             "[lock]\npam_service = \"../passwd\"",
             "[lock]\npower_actions = [\"explode\"]",
             "[greeter]\ncommand = []",
