@@ -2450,7 +2450,7 @@ mod tests {
         let rest = [0.0; 2];
         let clear = render(0.0, rest, 1.0);
         for x in 316..324 {
-            assert_pixel_near(pixel(&clear, width, x, 180), [223, 223, 223, 255], 10);
+            assert_pixel_near(pixel(&clear, width, x, 180), [215, 215, 215, 255], 6);
         }
         let outside = [
             pixel(&clear, width, 9, 180)[0],

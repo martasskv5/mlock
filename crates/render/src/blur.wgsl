@@ -34,7 +34,7 @@ fn fs_downsample(input: VertexOutput) -> @location(0) vec4<f32> {
 
 fn gaussian(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     let dims = max(vec2<f32>(textureDimensions(source_texture)), vec2<f32>(1.0));
-    let radius = clamp(round(dims.y / 45.0), 1.0, 64.0);
+    let radius = clamp(round(dims.y / 35.0), 1.0, 64.0);
     let sigma = max(radius * 0.5, 0.5);
     let step = direction / dims;
     let r = i32(radius);

@@ -8,9 +8,8 @@ struct Viewport {
 @group(2) @binding(0) var mask_texture: texture_2d<f32>;
 @group(2) @binding(1) var mask_sampler: sampler;
 
-const GAIN: f32 = 3.0;
-// Width of the shining edge, as a part of the screen's height.
-const RIM: f32 = 0.0015;
+const GAIN: f32 = 2.0;
+const SATURATION: f32 = 2.0;
 
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
@@ -71,13 +70,12 @@ fn fs_main(fragment: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let blurred = textureSampleLevel(blur_texture, blur_sampler, fragment.uv, 0.0).rgb;
-    // Glass gathers light: this lifts dark colours, and the differences between them, the most.
-    let light = 1.0 - pow(1.0 - clamp(blurred, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(GAIN));
+    // Glass gathers light, and colours show up more on it than grey does.
+    let grey = dot(blurred, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let bright = max(mix(vec3<f32>(grey), blurred, SATURATION) * GAIN, vec3<f32>(0.0));
+    // Levels off towards white.
+    let light = bright / pow(1.0 + pow(bright, vec3<f32>(4.0)), vec3<f32>(0.25));
     let body = mix(light, fragment.tint.rgb, fragment.tint.a);
-    // The edges that face the light, at the top left, shine.
-    let toward_light = vec2<f32>(-0.7, -1.0) * RIM * size.y / max(fragment.params.x, 0.02);
-    let beyond = coverage(fragment.mask_uv + toward_light / size, channel);
-    let rim = (1.0 - beyond) * (1.0 - fragment.tint.a);
     let alpha = covered * clamp(fragment.params.y, 0.0, 1.0);
-    return vec4<f32>(mix(body, vec3<f32>(1.0), rim) * alpha, alpha);
+    return vec4<f32>(body * alpha, alpha);
 }
