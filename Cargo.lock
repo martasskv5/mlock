@@ -860,6 +860,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
+ "tempfile",
  "thiserror 2.0.27",
  "toml",
  "zeroize",

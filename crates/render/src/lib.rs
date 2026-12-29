@@ -804,6 +804,8 @@ mod tests {
         Scene {
             background,
             backdrop: Default::default(),
+            icons: Vec::new(),
+            overlay: None,
             rects,
             texts,
         }
@@ -841,6 +843,8 @@ mod tests {
         Scene {
             background,
             backdrop: inputs,
+            icons: Vec::new(),
+            overlay: None,
             rects: Vec::new(),
             texts: Vec::new(),
         }
@@ -1259,6 +1263,8 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(0, 0, 0),
             backdrop: BackdropInputs::default(),
+            icons: Vec::new(),
+            overlay: None,
             rects: vec![rect],
             texts: Vec::new(),
         };

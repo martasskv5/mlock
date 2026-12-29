@@ -124,14 +124,49 @@ pub struct BackdropInputs {
     pub dim: f32,
 }
 
-/// One frame: the background colour, the backdrop if the renderer has one, then `rects` in order,
-/// then `texts` on top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    Gear,
+    Check,
+}
+
+/// A single-colour icon drawn from a distance field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Icon {
+    pub kind: IconKind,
+    /// Centre.
+    pub x: f32,
+    pub y: f32,
+    /// Side of the square it fits in.
+    pub size: f32,
+    /// Clockwise, in radians.
+    pub rotation: f32,
+    pub color: Color,
+}
+
+/// A frosted card above everything else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overlay {
+    /// Its fill tints the blurred background. The fill's alpha is the strength of the tint, not
+    /// the opacity of the card.
+    pub panel: RectShape,
+    /// Opacity of the panel, `0.0..=1.0`; the colours below are already faded.
+    pub opacity: f32,
+    pub rects: Vec<RectShape>,
+    pub icons: Vec<Icon>,
+    pub texts: Vec<TextRun>,
+}
+
+/// One frame, bottom to top: the background colour, the backdrop if the renderer has one, `rects`,
+/// `icons` and `texts`, each in order, and finally the overlay in the same order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub background: Color,
     pub backdrop: BackdropInputs,
     pub rects: Vec<RectShape>,
+    pub icons: Vec<Icon>,
     pub texts: Vec<TextRun>,
+    pub overlay: Option<Overlay>,
 }
 
 #[cfg(test)]

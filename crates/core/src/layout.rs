@@ -142,7 +142,9 @@ pub fn build_scene(
         background: theme.background,
         backdrop,
         rects,
+        icons: Vec::new(),
         texts,
+        overlay: None,
     }
 }
 
