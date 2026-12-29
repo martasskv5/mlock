@@ -35,3 +35,11 @@ zeroize = "1"
 [profile.release]
 lto = "thin"
 strip = true
+
+# Decoding and scaling wallpapers is unbearably slow without optimisation, also in tests.
+[profile.dev.package]
+fdeflate.opt-level = 3
+image.opt-level = 3
+miniz_oxide.opt-level = 3
+png.opt-level = 3
+zune-jpeg.opt-level = 3

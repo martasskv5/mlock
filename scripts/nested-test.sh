@@ -1,11 +1,12 @@
 #!/bin/sh
-# Usage: nested-test.sh [lock|greeter] [Hyprland|niri]
+# Usage: nested-test.sh [lock|greeter] [Hyprland|niri] [CONFIG]
 # Tests locking and unlocking, or a greetd login against a mock, inside a nested compositor window.
 # The nested compositor gets a private XDG_RUNTIME_DIR, so the running session cannot be locked.
 set -eu
 cd "$(dirname "$0")/.."
 scenario=${1:-lock}
 compositor=${2:-Hyprland}
+mlock_config=${3:+$(realpath "$3")}
 
 cargo build -q -p mlock --example nested_e2e
 binary=$PWD/target/debug/examples/nested_e2e
@@ -51,7 +52,7 @@ cat >"$dir/run.sh" <<EOF
 #!/bin/sh
 $prepare
 status=0
-WAYLAND_DEBUG=client "$binary" $scenario >"$dir/out" 2>"$dir/wire" || status=\$?
+WAYLAND_DEBUG=client "$binary" $scenario "$mlock_config" >"$dir/out" 2>"$dir/wire" || status=\$?
 echo "\$status" >"$dir/status"
 $quit
 EOF

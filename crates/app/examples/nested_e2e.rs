@@ -4,7 +4,12 @@
 //! then the right password. Neither runs against a real session, PAM or greetd; see
 //! `scripts/nested-test.sh`.
 
-use std::{os::unix::net::UnixListener, path::Path, thread, time::Duration};
+use std::{
+    os::unix::net::UnixListener,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Result, bail, ensure};
 use greetd_ipc::{AuthMessageType, ErrorType, Request, Response, codec::SyncCodec};
@@ -87,18 +92,19 @@ fn main() -> Result<()> {
         eprintln!("timed out ");
         std::process::exit(1);
     });
+    let config = PathBuf::from(std::env::args().nth(2).unwrap_or_default());
     match std::env::args().nth(1).as_deref() {
-        Some("lock") => lock(),
-        Some("greeter") => greeter(),
-        _ => bail!("usage: nested_e2e lock|greeter"),
+        Some("lock") => lock(&config),
+        Some("greeter") => greeter(&config),
+        _ => bail!("usage: nested_e2e lock|greeter [CONFIG]"),
     }
 }
 
-fn lock() -> Result<()> {
+fn lock(config: &Path) -> Result<()> {
     let typist = Typist::spawn(&["ab", PASSWORD])?;
     mlock::run(
         Mode::Lock,
-        Config::default(),
+        Config::load(config)?,
         Box::new(ScriptedBackend::default()),
         Some("tester".into()),
     )?;
@@ -106,7 +112,7 @@ fn lock() -> Result<()> {
     typist.join().expect("the typist panicked")
 }
 
-fn greeter() -> Result<()> {
+fn greeter(config: &Path) -> Result<()> {
     let socket = Path::new(&std::env::var("XDG_RUNTIME_DIR")?).join("greetd.sock");
     let listener = UnixListener::bind(&socket)?;
     let server = thread::spawn(move || mock_greetd(&listener));
@@ -114,7 +120,7 @@ fn greeter() -> Result<()> {
     let typist = Typist::spawn(&["cab", "ab", PASSWORD])?;
     // SAFETY: the other threads do not touch the environment.
     unsafe { std::env::set_var("GREETD_SOCK", &socket) };
-    mlock::start(Mode::Greeter, Path::new("/nonexistent"))?;
+    mlock::start(Mode::Greeter, config)?;
     server.join().expect("the mock greetd panicked")?;
     println!("session started");
     typist.join().expect("the typist panicked")
