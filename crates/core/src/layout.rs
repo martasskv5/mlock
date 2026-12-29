@@ -3,7 +3,7 @@
 use crate::{
     auth::{MessageKind, PromptKind},
     config::Theme,
-    scene::{Color, RectShape, Scene, TextAlign, TextRun},
+    scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
     state::{Phase, UiState},
 };
 
@@ -27,6 +27,7 @@ pub fn build_scene(
     state: &UiState,
     theme: &Theme,
     clock: &ClockText,
+    backdrop: BackdropInputs,
     width: u32,
     height: u32,
 ) -> Scene {
@@ -139,6 +140,7 @@ pub fn build_scene(
 
     Scene {
         background: theme.background,
+        backdrop,
         rects,
         texts,
     }
@@ -183,7 +185,14 @@ mod tests {
     }
 
     fn scene(state: &UiState, width: u32, height: u32) -> Scene {
-        build_scene(state, &Theme::default(), &clock(), width, height)
+        build_scene(
+            state,
+            &Theme::default(),
+            &clock(),
+            BackdropInputs::default(),
+            width,
+            height,
+        )
     }
 
     #[test]

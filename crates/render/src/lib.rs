@@ -1,7 +1,9 @@
 //! The one Vulkan renderer shared by every mode and output.
 
 mod rects;
+pub mod shaders;
 mod text;
+pub mod wallpaper;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +28,8 @@ pub enum RenderError {
     Device(#[from] wgpu::RequestDeviceError),
     #[error("the surface is not usable: {0}")]
     Surface(String),
+    #[error("the background shader is invalid: {0}")]
+    Shader(String),
     #[error("no fonts are installed")]
     NoFonts,
     #[error("text rendering failed: {0}")]
@@ -72,6 +76,15 @@ pub struct Renderer {
     swash_cache: SwashCache,
     text_cache: HashMap<TextKey, CachedText>,
     text_frame: u64,
+}
+
+/// What to draw behind the UI.
+pub enum Backdrop {
+    /// Only `Scene::background`.
+    None,
+    Image(wallpaper::Wallpaper),
+    /// WGSL source following the interface described in `shaders`.
+    Shader(String),
 }
 
 /// The swapchain of one Wayland surface.
@@ -257,6 +270,12 @@ impl Renderer {
         surface.configure(&self.device, &config);
 
         Ok(OutputSurface { surface, config })
+    }
+
+    /// Replaces the backdrop on every output. On error nothing is drawn behind the UI but
+    /// `Scene::background`.
+    pub fn set_backdrop(&mut self, _backdrop: Backdrop) -> Result<(), RenderError> {
+        todo!()
     }
 
     /// Reconfigures the swapchain if the size changed. Zero dimensions are treated as one.
@@ -774,6 +793,7 @@ mod tests {
     fn scene(background: Color, rects: Vec<RectShape>, texts: Vec<TextRun>) -> Scene {
         Scene {
             background,
+            backdrop: Default::default(),
             rects,
             texts,
         }

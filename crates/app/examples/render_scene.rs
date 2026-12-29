@@ -26,7 +26,14 @@ fn main() -> Result<()> {
     let (mut lock, _) = UiState::new(SessionCapabilities::LOCK, Some("alice".into()));
     lock.apply(prompt());
     let mut save = |name: &str, state: &UiState, width, height| -> Result<()> {
-        let scene = build_scene(state, &config.theme, &clock, width, height);
+        let scene = build_scene(
+            state,
+            &config.theme,
+            &clock,
+            Default::default(),
+            width,
+            height,
+        );
         let rgba = renderer.render_to_image(&scene, width, height)?;
         let mut ppm = format!("P6 {width} {height} 255\n").into_bytes();
         ppm.extend(

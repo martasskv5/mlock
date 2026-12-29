@@ -13,6 +13,20 @@ font_family = "sans-serif"
 clock_format = "%H:%M"
 date_format = "%A, %-d %B"
 
+[background]
+# "color" (theme.background), "image" or "shader"
+kind = "color"
+# PNG, JPEG or WebP, readable by everyone; scaled and cropped to 1920x1080
+image = "/etc/mlock/wallpaper.png"
+# Blur radius in pixels, 0 to 200
+blur = 0.0
+# Fade towards theme.background for legibility, 0 to 1
+dim = 0.3
+# "aurora", "waves", "starfield", or the absolute path of a .wgsl file
+shader = "aurora"
+# Freeze the shader after this many seconds without input; 0 never does
+pause_after = 60
+
 [lock]
 # File name below /etc/pam.d
 pam_service = "mlock"

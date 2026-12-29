@@ -1,6 +1,10 @@
 //! Configuration shared by `--lock`, `--greeter` and `--preview`.
 
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde::Deserialize;
 
@@ -12,6 +16,7 @@ pub const CONFIG_PATH: &str = "/etc/mlock/config.toml";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: Theme,
+    pub background: BackgroundConfig,
     pub lock: LockConfig,
     pub greeter: GreeterConfig,
 }
@@ -45,6 +50,51 @@ impl Default for Theme {
             clock_format: "%H:%M".into(),
             date_format: "%A, %-d %B".into(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundKind {
+    /// `theme.background` alone.
+    #[default]
+    Color,
+    Image,
+    Shader,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackgroundConfig {
+    pub kind: BackgroundKind,
+    /// Wallpaper for `kind = "image"`.
+    pub image: PathBuf,
+    /// Blur radius of the wallpaper in pixels at 1080p; `0` keeps it sharp.
+    pub blur: f32,
+    /// Fades the wallpaper or shader towards `theme.background`, `0.0..=1.0`.
+    pub dim: f32,
+    /// A built-in shader name, or the absolute path of a `.wgsl` file.
+    pub shader: String,
+    /// Freeze the shader after this many seconds without input; `0` never does.
+    pub pause_after: u32,
+}
+
+impl Default for BackgroundConfig {
+    fn default() -> Self {
+        Self {
+            kind: BackgroundKind::Color,
+            image: "/etc/mlock/wallpaper.png".into(),
+            blur: 0.0,
+            dim: 0.3,
+            shader: "aurora".into(),
+            pause_after: 60,
+        }
+    }
+}
+
+impl BackgroundConfig {
+    pub fn pause_after(&self) -> Option<Duration> {
+        (self.pause_after > 0).then(|| Duration::from_secs(self.pause_after.into()))
     }
 }
 
@@ -117,6 +167,17 @@ impl Config {
                 return invalid(format!("`{format}` is not a valid time format"));
             }
         }
+        let background = &self.background;
+        if !(0.0..=200.0).contains(&background.blur) {
+            return invalid("background.blur must be between 0 and 200".into());
+        }
+        if !(0.0..=1.0).contains(&background.dim) {
+            return invalid("background.dim must be between 0 and 1".into());
+        }
+        // The greeter and the lockscreen run in different directories.
+        if background.kind == BackgroundKind::Image && !background.image.is_absolute() {
+            return invalid("background.image must be an absolute path".into());
+        }
         let service = &self.lock.pam_service;
         if service.is_empty() || service.contains(['/', '\0']) {
             return invalid(format!("`{service}` is not a PAM service name"));
@@ -159,6 +220,10 @@ mod tests {
             "[theme]\nclock_format = \"%Q\"",
             "[lock]\npam_service = \"../passwd\"",
             "[greeter]\ncommand = []",
+            "[background]\nkind = \"video\"",
+            "[background]\nblur = -1.0",
+            "[background]\ndim = nan",
+            "[background]\nkind = \"image\"\nimage = \"wall.png\"",
             "[theme]\nacent = \"#ffffff\"",
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");

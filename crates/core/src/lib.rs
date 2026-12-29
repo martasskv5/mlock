@@ -13,7 +13,7 @@ pub mod state;
 pub use auth::{AuthStep, MessageKind, PromptKind};
 pub use capabilities::SessionCapabilities;
 pub use config::Config;
-pub use scene::{Color, RectShape, Scene, TextAlign, TextRun};
+pub use scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun};
 pub use secret::{Secret, SecretBuffer};
 pub use spring::Spring;
 pub use state::{Action, Key, Phase, UiState};

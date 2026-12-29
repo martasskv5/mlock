@@ -379,7 +379,14 @@ impl App {
         };
         let (width, height) = (width.max(1) * view.scale, height.max(1) * view.scale);
         view.needs_redraw = false;
-        let scene = build_scene(&self.state, &self.config.theme, &self.clock, width, height);
+        let scene = build_scene(
+            &self.state,
+            &self.config.theme,
+            &self.clock,
+            Default::default(),
+            width,
+            height,
+        );
         match view.present(qh, &self.conn, &mut self.renderer, &scene, width, height) {
             Ok(FrameOutcome::Presented) => view.frame_pending = true,
             Ok(FrameOutcome::Skipped) => view.needs_redraw = true,

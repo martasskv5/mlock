@@ -113,10 +113,23 @@ pub struct TextRun {
     pub align: TextAlign,
 }
 
-/// One frame: the background, then `rects` in order, then `texts` on top.
+/// Per-frame inputs of the wallpaper or background shader.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BackdropInputs {
+    /// Seconds of animation so far; stands still while the animation is paused.
+    pub time: f32,
+    /// Decaying keystroke energy, `0.0..=1.0`.
+    pub typing_energy: f32,
+    /// How far to fade the backdrop towards `Scene::background`, `0.0..=1.0`.
+    pub dim: f32,
+}
+
+/// One frame: the background colour, the backdrop if the renderer has one, then `rects` in order,
+/// then `texts` on top.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub background: Color,
+    pub backdrop: BackdropInputs,
     pub rects: Vec<RectShape>,
     pub texts: Vec<TextRun>,
 }
