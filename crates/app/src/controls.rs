@@ -1,7 +1,7 @@
 //! What the settings popover lists, and the controls that reach outside the process.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -9,13 +9,13 @@ use std::{
 
 use mlock_core::{
     Config, SessionCapabilities, accounts,
-    config::{BackgroundConfig, BackgroundKind, PowerAction},
+    config::{BackgroundConfig, PowerAction},
     menu::{Choice, Item, Section},
 };
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use xkbcommon::xkb;
 
-use crate::sessions::Launch;
+use crate::{saved::background_key, sessions::Launch};
 
 /// Where [`sections`] puts the keyboard layouts, which are only known later.
 pub const LAYOUT_SECTION: usize = 1;
@@ -31,17 +31,16 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
     let mut presets = vec![Preset {
         label: "Plain colour".into(),
         config: BackgroundConfig {
-            kind: BackgroundKind::Color,
+            image: PathBuf::new(),
+            shader: String::new(),
             ..config.clone()
         },
     }];
-    if config.kind == BackgroundKind::Image || config.image.is_file() {
+    if config.has_image() {
         presets.push(Preset {
             label: "Wallpaper".into(),
-            config: BackgroundConfig {
-                kind: BackgroundKind::Image,
-                ..config.clone()
-            },
+            // Keeps the shader to fall back to.
+            config: config.clone(),
         });
     }
     let mut shaders = vec![
@@ -49,24 +48,22 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
         ("Waves".into(), "waves"),
         ("Starfield".into(), "starfield"),
     ];
-    if !shaders.iter().any(|(_, name)| *name == config.shader) {
+    if config.has_shader() && !shaders.iter().any(|(_, name)| *name == config.shader) {
         let name = Path::new(&config.shader).file_stem().unwrap_or_default();
         shaders.push((name.to_string_lossy().into_owned(), &config.shader));
     }
     presets.extend(shaders.into_iter().map(|(label, shader)| Preset {
         label,
         config: BackgroundConfig {
-            kind: BackgroundKind::Shader,
+            image: PathBuf::new(),
             shader: shader.into(),
             ..config.clone()
         },
     }));
+    let key = background_key(config);
     let selected = presets
         .iter()
-        .position(|p| {
-            p.config.kind == config.kind
-                && (config.kind != BackgroundKind::Shader || p.config.shader == config.shader)
-        })
+        .position(|p| background_key(&p.config) == key)
         .unwrap_or(0);
     (presets, selected)
 }
@@ -258,9 +255,7 @@ mod tests {
     #[test]
     fn lists_presets_and_finds_the_configured_one() {
         let config = BackgroundConfig {
-            kind: BackgroundKind::Shader,
             shader: "/etc/mlock/rain.wgsl".into(),
-            image: "/nonexistent.png".into(),
             ..Default::default()
         };
         let (presets, selected) = presets(&config);
@@ -271,6 +266,15 @@ mod tests {
         );
         assert_eq!(selected, 4);
         assert_eq!(presets[4].config, config);
+
+        // A wallpaper comes first and keeps the shader for the case that it is unusable.
+        let config = BackgroundConfig {
+            image: "/a.png".into(),
+            ..config
+        };
+        let (presets, selected) = super::presets(&config);
+        assert_eq!((presets.len(), selected), (6, 1));
+        assert_eq!(presets[1].config, config);
     }
 
     #[test]

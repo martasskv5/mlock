@@ -5,10 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mlock_core::{
-    SessionCapabilities,
-    config::{BackgroundConfig, BackgroundKind},
-};
+use mlock_core::{SessionCapabilities, config::BackgroundConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::{absolute_var, cli::Mode};
@@ -94,10 +91,12 @@ impl Saved {
 
 /// Identifies a background, however it is blurred or dimmed.
 pub fn background_key(config: &BackgroundConfig) -> String {
-    match config.kind {
-        BackgroundKind::Color => "color".into(),
-        BackgroundKind::Image => "image".into(),
-        BackgroundKind::Shader => format!("shader:{}", config.shader),
+    if config.has_image() {
+        format!("image:{}", config.image.display())
+    } else if config.has_shader() {
+        format!("shader:{}", config.shader)
+    } else {
+        "color".into()
     }
 }
 

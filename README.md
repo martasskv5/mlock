@@ -139,11 +139,12 @@ Typing still goes to the password field while it is open.
 
 ## Backgrounds
 
-Set in `[background]` of `/etc/mlock/config.toml`; try a copy with `--preview --config PATH`.
+Set in `[background]`; try it with `--preview`. The first of these that is set and can be loaded is
+shown:
 
-- `kind = "image"`: a PNG, JPEG or WebP. Put it where the `greeter` user can read it too, such as
-  `/etc/mlock/wallpaper.png`. `blur` softens it.
-- `kind = "shader"`: `aurora`, `waves`, `starfield`, or the absolute path of your own `.wgsl` file:
+1. `image`: a PNG, JPEG or WebP. Put it where the `greeter` user can read it too, such as
+   `/etc/mlock/wallpaper.png`. `blur` softens it.
+2. `shader`: `aurora`, `waves`, `starfield`, or the absolute path of your own `.wgsl` file:
 
   ```wgsl
   fn background(position: vec2<f32>) -> vec3<f32> {
@@ -154,7 +155,12 @@ Set in `[background]` of `/etc/mlock/config.toml`; try a copy with `--preview --
   ```
 
   `position` is the pixel and the result an sRGB colour. Test your shaders in the preview: an
-  invalid one falls back to the plain background, but one that hangs the GPU hangs the lockscreen.
+  invalid one is skipped, but one that hangs the GPU hangs the lockscreen.
+
+3. `theme.background`: the plain colour.
+
+If `~/.config/mlock/config.toml` sets `image` or `shader`, both of `/etc/mlock/config.toml` are ignored.
+If something cannot be loaded, the screen says so and shows the next one.
 
 `dim` fades either one towards `theme.background`. After its fade-in a wallpaper is redrawn
 only when the UI changes. A shader redraws every frame, and freezes after `pause_after` seconds without input or

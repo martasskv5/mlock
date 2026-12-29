@@ -140,27 +140,17 @@ impl Default for SettingsConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BackgroundKind {
-    /// `theme.background` alone.
-    #[default]
-    Color,
-    Image,
-    Shader,
-}
-
+/// The first that is set and can be loaded is shown: `image`, `shader`, `theme.background`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundConfig {
-    pub kind: BackgroundKind,
-    /// Wallpaper for `kind = "image"`.
+    /// Path of a wallpaper; empty for none.
     pub image: PathBuf,
     /// Blur radius of the wallpaper in pixels at 1080p; `0` keeps it sharp.
     pub blur: f32,
     /// Fades the wallpaper or shader towards `theme.background`, `0.0..=1.0`.
     pub dim: f32,
-    /// A built-in shader name, or the absolute path of a `.wgsl` file.
+    /// A built-in shader name, or the absolute path of a `.wgsl` file; empty for none.
     pub shader: String,
     /// Freeze the shader after this many seconds without input; `0` never does.
     pub pause_after: u32,
@@ -169,17 +159,24 @@ pub struct BackgroundConfig {
 impl Default for BackgroundConfig {
     fn default() -> Self {
         Self {
-            kind: BackgroundKind::Color,
-            image: "/etc/mlock/wallpaper.png".into(),
+            image: PathBuf::new(),
             blur: 0.0,
             dim: 0.3,
-            shader: "aurora".into(),
+            shader: String::new(),
             pause_after: 60,
         }
     }
 }
 
 impl BackgroundConfig {
+    pub fn has_image(&self) -> bool {
+        !self.image.as_os_str().is_empty()
+    }
+
+    pub fn has_shader(&self) -> bool {
+        !self.shader.is_empty()
+    }
+
     pub fn pause_after(&self) -> Option<Duration> {
         (self.pause_after > 0).then(|| Duration::from_secs(self.pause_after.into()))
     }
@@ -283,7 +280,16 @@ impl Config {
             };
             // On its own first, because only this reports the line of a mistake.
             Self::parse(&text, home).map_err(in_file)?;
-            merge(&mut merged, toml::from_str(&text)?);
+            let over: toml::Table = toml::from_str(&text)?;
+            // They are one choice: a shader must not lose to the wallpaper of an earlier file.
+            let sets = |key| over.get("background").and_then(|b| b.get(key)).is_some();
+            if (sets("image") || sets("shader"))
+                && let Some(toml::Value::Table(background)) = merged.get_mut("background")
+            {
+                background.remove("image");
+                background.remove("shader");
+            }
+            merge(&mut merged, over);
         }
         Self::finish(merged.try_into()?, home)
     }
@@ -339,7 +345,7 @@ impl Config {
             return invalid("background.dim must be between 0 and 1".into());
         }
         // The greeter and the lockscreen run in different directories.
-        if background.kind == BackgroundKind::Image && !background.image.is_absolute() {
+        if background.has_image() && !background.image.is_absolute() {
             return invalid("background.image must be an absolute path".into());
         }
         let service = &self.lock.pam_service;
@@ -391,8 +397,23 @@ mod tests {
     }
 
     #[test]
+    fn a_later_shader_beats_an_earlier_wallpaper() {
+        let dir = tempfile::tempdir().unwrap();
+        let [system, user] = ["system", "user"].map(|n| dir.path().join(n));
+        std::fs::write(&system, "[background]\nimage = \"/a.png\"\nblur = 9.0").unwrap();
+        std::fs::write(&user, "[background]\nshader = \"waves\"").unwrap();
+        let background = Config::load(&[&system, &user], None).unwrap().background;
+        assert!(!background.has_image());
+        assert_eq!(background.shader, "waves");
+        assert_eq!(background.blur, 9.0);
+        std::fs::write(&user, "[background]\ndim = 0.0").unwrap();
+        let background = Config::load(&[&system, &user], None).unwrap().background;
+        assert_eq!(background.image, Path::new("/a.png"));
+    }
+
+    #[test]
     fn expands_the_home_directory() {
-        let text = "[background]\nkind = \"image\"\nimage = \"~/a.png\"\nshader = \"~/b.wgsl\"";
+        let text = "[background]\nimage = \"~/a.png\"\nshader = \"~/b.wgsl\"";
         let config = Config::parse(text, Some(Path::new("/home/ann"))).unwrap();
         assert_eq!(config.background.image, Path::new("/home/ann/a.png"));
         assert_eq!(config.background.shader, "/home/ann/b.wgsl");
@@ -442,7 +463,7 @@ mod tests {
             "[lock]\npower_actions = [\"explode\"]",
             "[background]\nblur = -1.0",
             "[background]\ndim = nan",
-            "[background]\nkind = \"image\"\nimage = \"wall.png\"",
+            "[background]\nimage = \"wall.png\"",
             "[theme]\nacent = \"#ffffff\"",
         ] {
             assert!(Config::parse(bad, None).is_err(), "{bad}");

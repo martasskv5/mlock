@@ -40,16 +40,16 @@ margin = 32
 icon_size = 26
 
 [background]
-# "color" (theme.background), "image" or "shader"
-kind = "color"
+# The first of these that is set and can be loaded is shown: image, shader, theme.background.
+# Setting either one in ~/.config/mlock/config.toml replaces both of /etc/mlock/config.toml.
 # PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
-image = "/etc/mlock/wallpaper.png"
+image = ""
+# "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/
+shader = ""
 # Blur radius in pixels, 0 to 200
 blur = 0.0
 # Fade towards theme.background for legibility, 0 to 1
 dim = 0.3
-# "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/
-shader = "aurora"
 # Freeze the shader after this many seconds without input; 0 never does
 pause_after = 60
 

@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use mlock_auth::AuthBackend;
 use mlock_core::{
     Action, Animation, Config, Key, SessionCapabilities, UiState, clock,
-    config::{BackgroundConfig, BackgroundKind},
+    config::BackgroundConfig,
     layout::{ClockText, build_scene},
     menu::{Choice, Menu, Target},
 };
@@ -113,7 +113,7 @@ pub fn run(
         preset = index;
     }
     let background = &presets[preset].config;
-    if background.kind != BackgroundKind::Color {
+    if background.has_image() || background.has_shader() {
         backdrop_requests.send(background.clone())?;
     }
     let mut menu = Menu::new(controls::sections(
@@ -175,8 +175,8 @@ pub fn run(
         .map_err(|e| anyhow!("{e}"))?;
     handle
         .insert_source(backdrops, |event, _, app| {
-            if let channel::Event::Msg(result) = event {
-                app.on_backdrop(result);
+            if let channel::Event::Msg(loaded) = event {
+                app.on_backdrop(loaded);
             }
         })
         .map_err(|e| anyhow!("{e}"))?;
@@ -467,25 +467,22 @@ impl App {
         self.last_step = now;
     }
 
-    fn on_backdrop(&mut self, result: Result<Backdrop>) {
-        let result = result.and_then(|backdrop| {
-            let is_shader = matches!(backdrop, Backdrop::Shader(_));
-            // There is nothing to fade in without a backdrop.
-            let dim = match backdrop {
-                Backdrop::None => 1.0,
-                _ => self.config.background.dim,
-            };
-            self.renderer.set_backdrop(backdrop)?;
-            Ok((is_shader, dim))
-        });
-        let (is_shader, dim) = result.unwrap_or_else(|error| {
-            log::error!("{error:#}; using the plain background");
+    fn on_backdrop(&mut self, loaded: backdrop::Loaded) {
+        if let Some(problem) = loaded.problem {
+            self.state.notify(problem);
+        }
+        let mut is_shader = matches!(loaded.backdrop, Backdrop::Shader(_));
+        // There is nothing to fade in without a backdrop.
+        let mut dim = match loaded.backdrop {
+            Backdrop::None => 1.0,
+            _ => self.config.background.dim,
+        };
+        // On error the renderer draws the plain background.
+        if let Err(error) = self.renderer.set_backdrop(loaded.backdrop) {
+            log::error!("{error}; using the plain background");
             self.state.notify("The background cannot be shown");
-            if let Err(error) = self.renderer.set_backdrop(Backdrop::None) {
-                log::error!("{error}");
-            }
-            (false, 1.0)
-        });
+            (is_shader, dim) = (false, 1.0);
+        }
         self.animation.reveal(is_shader, dim, Instant::now());
         self.redraw_all();
     }
