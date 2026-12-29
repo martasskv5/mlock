@@ -837,6 +837,7 @@ dependencies = [
  "mlock-core",
  "mlock-render",
  "smithay-client-toolkit",
+ "xkbcommon",
  "zeroize",
 ]
 

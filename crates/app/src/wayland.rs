@@ -9,8 +9,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use mlock_auth::AuthBackend;
 use mlock_core::{
-    Action, Animation, Config, Key, UiState, clock,
+    Action, Animation, Config, Key, SessionCapabilities, UiState, clock,
+    config::{BackgroundConfig, BackgroundKind},
     layout::{ClockText, build_scene},
+    menu::{Choice, Menu, Target},
 };
 use mlock_render::{Backdrop, FrameOutcome, OutputSurface, Renderer, rwh};
 use smithay_client_toolkit::{
@@ -39,8 +41,10 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers},
+        pointer::{
+            CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+        },
     },
     session_lock::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
@@ -53,16 +57,21 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
+    shm::{Shm, ShmHandler},
 };
 use zeroize::Zeroize;
 
 use crate::{
     backdrop,
     cli::Mode,
+    controls::{self, LayoutSwitcher, Preset},
+    sessions::{self, Launch},
     worker::{self, Reply, Request, Requests},
 };
 
 const PREVIEW_SIZE: (u32, u32) = (1280, 720);
+/// `BTN_LEFT` of linux/input-event-codes.h.
+const LEFT_BUTTON: u32 = 0x110;
 
 pub fn run(
     mode: Mode,
@@ -77,8 +86,22 @@ pub fn run(
     let qh = queue.handle();
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let (requests, replies) = worker::spawn(backend)?;
-    let backdrops = backdrop::spawn(config.background.clone())?;
-    let (state, first_action) = UiState::new(mode.capabilities(), username);
+    let (backdrop_requests, backdrops) = backdrop::spawn()?;
+    if config.background.kind != BackgroundKind::Color {
+        backdrop_requests.send(config.background.clone())?;
+    }
+    let (notices, notices_rx) = channel::channel();
+    let capabilities = mode.capabilities();
+    let (state, first_action) = UiState::new(capabilities, username);
+    let (launches, launch) = sessions::load(&config.greeter);
+    let (presets, preset) = controls::presets(&config.background);
+    let mut menu = Menu::new(controls::sections(
+        capabilities,
+        &config,
+        (&launches, launch),
+        (&presets, preset),
+    ));
+    menu.select_user(state.username());
 
     let mut app = App {
         views: Vec::new(),
@@ -91,6 +114,16 @@ pub fn run(
         animation: Animation::new(config.background.pause_after(), Instant::now()),
         config,
         state,
+        menu,
+        active_surface: None,
+        launches,
+        launch,
+        presets,
+        backdrop_requests,
+        notices,
+        layout_switcher: LayoutSwitcher::detect(),
+        layouts: Vec::new(),
+        layout: 0,
         requests,
         last_step: Instant::now(),
         modifiers: Modifiers::default(),
@@ -100,6 +133,7 @@ pub fn run(
         compositor: CompositorState::bind(&globals, &qh)?,
         outputs: OutputState::new(&globals, &qh),
         seats: SeatState::new(&globals, &qh),
+        shm: Shm::bind(&globals, &qh)?,
         registry: RegistryState::new(&globals),
         qh: qh.clone(),
         conn: conn.clone(),
@@ -116,8 +150,16 @@ pub fn run(
         .map_err(|e| anyhow!("{e}"))?;
     handle
         .insert_source(backdrops, |event, _, app| {
-            if let channel::Event::Msg(backdrop) = event {
-                app.on_backdrop(backdrop);
+            if let channel::Event::Msg(result) = event {
+                app.on_backdrop(result);
+            }
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
+        .insert_source(notices_rx, |event, _, app| {
+            if let channel::Event::Msg(notice) = event {
+                app.state.notify(&notice);
+                app.redraw_all();
             }
         })
         .map_err(|e| anyhow!("{e}"))?;
@@ -225,16 +267,31 @@ struct App {
     animation: Animation,
     config: Config,
     state: UiState,
+    menu: Menu,
+    /// Where the user is looking, judging by the pointer and the keyboard focus. The popover
+    /// shows there and nowhere else.
+    active_surface: Option<WlSurface>,
+    /// Sessions to choose from; `launch` is the chosen one.
+    launches: Vec<Launch>,
+    launch: usize,
+    presets: Vec<Preset>,
+    backdrop_requests: std::sync::mpsc::Sender<BackgroundConfig>,
+    notices: channel::Sender<String>,
+    layout_switcher: Option<LayoutSwitcher>,
+    /// Names of the keyboard's layouts; `layout` is the active one.
+    layouts: Vec<String>,
+    layout: u32,
     requests: Requests,
     last_step: Instant,
 
     modifiers: Modifiers,
     keyboards: Vec<(WlSeat, WlKeyboard)>,
-    pointers: Vec<(WlSeat, WlPointer)>,
+    pointers: Vec<(WlSeat, ThemedPointer)>,
     loop_handle: LoopHandle<'static, App>,
     compositor: CompositorState,
     outputs: OutputState,
     seats: SeatState,
+    shm: Shm,
     registry: RegistryState,
     qh: QueueHandle<App>,
     conn: Connection,
@@ -253,6 +310,7 @@ impl App {
             Reply::SessionStarted => self.exit = Some(Ok(())),
             Reply::Failed(message) => self.state.fail(&message),
         }
+        self.menu.select_user(self.state.username());
         self.redraw_all();
     }
 
@@ -263,10 +321,13 @@ impl App {
             Some(Action::Respond(response)) => Request::Respond(response),
             Some(Action::Cancel) => Request::Cancel,
             Some(Action::Finish) if self.mode == Mode::Lock => return self.unlock(),
-            Some(Action::Finish) => Request::StartSession {
-                command: self.config.greeter.command.clone(),
-                env: self.config.greeter.env.clone(),
-            },
+            Some(Action::Finish) => {
+                let launch = self.launches[self.launch].clone();
+                Request::StartSession {
+                    command: launch.command,
+                    env: launch.env,
+                }
+            }
         };
         if self.requests.send(request).is_err() {
             self.state.fail("The authentication thread stopped");
@@ -362,20 +423,29 @@ impl App {
     fn advance_animations(&mut self) {
         let now = Instant::now();
         self.animation.step(now);
-        self.state.step((now - self.last_step).as_secs_f32());
+        let dt = (now - self.last_step).as_secs_f32();
+        self.state.step(dt);
+        self.menu.step(dt);
         self.last_step = now;
     }
 
-    fn on_backdrop(&mut self, backdrop: Backdrop) {
-        let is_shader = matches!(backdrop, Backdrop::Shader(_));
-        match self.renderer.set_backdrop(backdrop) {
-            Ok(()) => {
-                let dim = self.config.background.dim;
-                self.animation.reveal(is_shader, dim, Instant::now());
-                self.redraw_all();
+    fn on_backdrop(&mut self, result: Result<Backdrop>) {
+        let result = result.and_then(|backdrop| {
+            let is_shader = matches!(backdrop, Backdrop::Shader(_));
+            self.renderer.set_backdrop(backdrop)?;
+            Ok(is_shader)
+        });
+        let is_shader = result.unwrap_or_else(|error| {
+            log::error!("{error:#}; using the plain background");
+            self.state.notify("The background cannot be shown");
+            if let Err(error) = self.renderer.set_backdrop(Backdrop::None) {
+                log::error!("{error}");
             }
-            Err(error) => log::error!("{error}; using the plain background"),
-        }
+            false
+        });
+        let dim = self.config.background.dim;
+        self.animation.reveal(is_shader, dim, Instant::now());
+        self.redraw_all();
     }
 
     /// Marks every view as outdated; `flush_redraws` draws those the compositor is ready for.
@@ -406,9 +476,11 @@ impl App {
             height.max(1).saturating_mul(view.scale),
         );
         view.needs_redraw = false;
+        let shows_popover = self.active_surface.as_ref() == Some(view.role.wl_surface());
         let scene = build_scene(
             &self.state,
-            &self.config.theme,
+            (&self.menu, shows_popover),
+            &self.config,
             &self.clock,
             self.animation.inputs(self.state.typing_energy()),
             width,
@@ -455,7 +527,14 @@ impl App {
     fn on_key(&mut self, mut event: KeyEvent) {
         self.animation.on_input(Instant::now());
         self.advance_animations();
-        let text = event.utf8.take();
+        self.hide_cursors();
+        let mut text = event.utf8.take();
+        if self.on_menu_key(event.keysym) {
+            text.zeroize();
+            self.redraw_all();
+            return;
+        }
+        self.menu.clear_focus();
         let keys: &mut dyn Iterator<Item = Key> = match event.keysym {
             Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter => {
                 &mut std::iter::once(Key::Enter)
@@ -474,7 +553,170 @@ impl App {
         for action in actions {
             self.perform(Some(action));
         }
+        self.menu.select_user(self.state.username());
         self.redraw_all();
+    }
+
+    /// Handles the keys that belong to the popover. Everything else still reaches the password
+    /// field, so typing blindly works no matter what is open.
+    fn on_menu_key(&mut self, keysym: Keysym) -> bool {
+        if self.modifiers.ctrl && keysym == Keysym::comma {
+            self.toggle_menu();
+            return true;
+        }
+        if !self.menu.is_open() {
+            return false;
+        }
+        match keysym {
+            Keysym::Escape => self.menu.close(),
+            Keysym::Down | Keysym::Tab => self.menu.move_focus(true),
+            Keysym::Up | Keysym::ISO_Left_Tab => self.menu.move_focus(false),
+            Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter if self.menu.has_focus() => {
+                let choice = self.menu.activate_focused();
+                self.choose(choice);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn toggle_menu(&mut self) {
+        if self.active_surface.is_none() {
+            self.active_surface = self.views.first().map(|v| v.role.wl_surface().clone());
+        }
+        self.menu.toggle();
+    }
+
+    fn choose(&mut self, choice: Option<Choice>) {
+        let Some(choice) = choice else { return };
+        log::info!("chose {choice:?}");
+        let is_preview = matches!(self.mode, Mode::Preview(_));
+        match choice {
+            Choice::User(name) => {
+                let action = self.state.select_user(&name);
+                self.perform(action);
+                self.menu.select_user(self.state.username());
+            }
+            Choice::Session(index) => {
+                self.launch = index;
+                self.menu.select(&choice);
+            }
+            Choice::Background(index) => {
+                self.menu.select(&choice);
+                let config = self.presets[index].config.clone();
+                if self.backdrop_requests.send(config).is_err() {
+                    self.state.notify("The background cannot be changed");
+                }
+            }
+            // Stands in for real changes to the system.
+            _ if is_preview => {}
+            // The check mark follows once the compositor has switched.
+            Choice::KeyboardLayout(group) => {
+                if let Some(switcher) = self.layout_switcher {
+                    switcher.switch(group, self.notices.clone());
+                }
+            }
+            Choice::Power(action) => controls::power(action, self.notices.clone()),
+        }
+    }
+
+    fn update_layouts(&mut self) {
+        if self.layout_switcher.is_some() && self.mode.capabilities() == SessionCapabilities::LOCK {
+            let section = controls::layout_section(&self.layouts, self.layout);
+            self.menu.set_section(controls::LAYOUT_SECTION, section);
+            self.redraw_all();
+        }
+    }
+
+    // --- Pointer ---
+
+    fn hide_cursors(&self) {
+        for (_, pointer) in &self.pointers {
+            // Fails if the pointer never entered, which is fine.
+            let _ = pointer.hide_cursor();
+        }
+    }
+
+    fn on_pointer(&mut self, pointer: &WlPointer, event: &PointerEvent) {
+        let Some(view) = self
+            .view_index(&event.surface)
+            .map(|index| &self.views[index])
+        else {
+            return;
+        };
+        let Some((width, height)) = view.size else {
+            return;
+        };
+        let scale = view.scale;
+        let size = (width.saturating_mul(scale), height.saturating_mul(scale));
+        let point = (
+            event.position.0 as f32 * scale as f32,
+            event.position.1 as f32 * scale as f32,
+        );
+        let is_active = self.active_surface.as_ref() == Some(&event.surface);
+        let settings = &self.config.settings;
+        let target = self.menu.target_at(settings, size, is_active, point);
+        let mut changed = false;
+        match event.kind {
+            PointerEventKind::Motion { .. } => {
+                changed = self.menu.set_hover(target);
+                self.show_cursor(pointer, target);
+                // An open popover stays where it is until it is asked for elsewhere.
+                if !self.menu.is_visible() {
+                    self.active_surface = Some(event.surface.clone());
+                }
+            }
+            PointerEventKind::Leave { .. } => changed = self.menu.set_hover(Target::Outside),
+            PointerEventKind::Press {
+                button: LEFT_BUTTON,
+                ..
+            } => {
+                changed = true;
+                match target {
+                    Target::Gear if self.menu.is_open() && !is_active => {
+                        self.active_surface = Some(event.surface.clone());
+                    }
+                    Target::Gear => {
+                        self.active_surface = Some(event.surface.clone());
+                        self.toggle_menu();
+                    }
+                    Target::Item(position) => {
+                        let choice = self.menu.activate(position);
+                        self.choose(choice);
+                    }
+                    Target::Panel => {}
+                    Target::Outside => self.menu.close(),
+                }
+            }
+            PointerEventKind::Axis { vertical, .. }
+                if vertical.absolute != 0.0
+                    && matches!(target, Target::Item(_) | Target::Panel) =>
+            {
+                let down = vertical.absolute > 0.0;
+                self.menu.scroll(settings, size, point.1, down);
+                let target = self.menu.target_at(settings, size, is_active, point);
+                self.menu.set_hover(target);
+                changed = true;
+            }
+            _ => {}
+        }
+        if changed {
+            self.redraw_all();
+        }
+    }
+
+    fn show_cursor(&self, pointer: &WlPointer, target: Target) {
+        let icon = match target {
+            Target::Gear | Target::Item(_) => CursorIcon::Pointer,
+            Target::Panel | Target::Outside => CursorIcon::Default,
+        };
+        for (_, themed) in &self.pointers {
+            if themed.pointer() == pointer
+                && let Err(error) = themed.set_cursor(&self.conn, icon)
+            {
+                log::debug!("cannot show the cursor: {error}");
+            }
+        }
     }
 }
 
@@ -627,7 +869,9 @@ impl CompositorHandler for App {
         self.views[index].frame_pending = false;
         self.views[index].callback_requested = false;
         // Checked before stepping, so the settled end of an animation is drawn too.
-        let animating = self.state.is_animating() || self.animation.is_running(Instant::now());
+        let animating = self.state.is_animating()
+            || self.menu.is_animating()
+            || self.animation.is_running(Instant::now());
         if animating {
             self.advance_animations();
             // An output that is off now must catch up when it wakes, even if everything has
@@ -673,6 +917,11 @@ impl OutputHandler for App {
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.views.retain(|v| v.output.as_ref() != Some(&output));
+        let active = self.active_surface.take();
+        self.active_surface = active.filter(|surface| self.view_index(surface).is_some());
+        if self.active_surface.is_none() {
+            self.menu.close();
+        }
     }
 }
 
@@ -705,7 +954,13 @@ impl SeatHandler for App {
                 }
             }
             Capability::Pointer if !self.pointers.iter().any(|(s, _)| *s == seat) => {
-                match self.seats.get_pointer(qh, &seat) {
+                let cursor = self.compositor.create_surface(qh);
+                let theme = ThemeSpec::System;
+                let shm = self.shm.wl_shm();
+                match self
+                    .seats
+                    .get_pointer_with_theme::<Self, ()>(qh, &seat, shm, cursor, theme)
+                {
                     Ok(pointer) => self.pointers.push((seat, pointer)),
                     Err(error) => log::warn!("cannot use the pointer: {error}"),
                 }
@@ -728,12 +983,8 @@ impl SeatHandler for App {
                 }
                 *s != seat
             }),
-            Capability::Pointer => self.pointers.retain(|(s, pointer)| {
-                if *s == seat {
-                    pointer.release();
-                }
-                *s != seat
-            }),
+            // Dropping releases it.
+            Capability::Pointer => self.pointers.retain(|(s, _)| *s != seat),
             _ => {}
         }
     }
@@ -751,11 +1002,14 @@ impl KeyboardHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: &WlSurface,
+        surface: &WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        if !self.menu.is_visible() {
+            self.active_surface = Some(surface.clone());
+        }
     }
 
     fn leave(
@@ -808,12 +1062,35 @@ impl KeyboardHandler for App {
         _: u32,
         modifiers: Modifiers,
         _: RawModifiers,
-        _: u32,
+        layout: u32,
     ) {
         self.modifiers = modifiers;
+        if self.layout != layout {
+            self.layout = layout;
+            self.update_layouts();
+        }
         if self.state.set_caps_lock(modifiers.caps_lock) {
             self.redraw_all();
         }
+    }
+
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        if self.layout_switcher.is_some() {
+            self.layouts = controls::layout_names(keymap.as_string());
+            self.update_layouts();
+        }
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
     }
 }
 
@@ -829,12 +1106,11 @@ impl PointerHandler for App {
             self.redraw_all();
         }
         for event in events {
-            // There is nothing to click yet, so hide the cursor except in the preview window.
-            if let PointerEventKind::Enter { serial } = event.kind
-                && !matches!(self.mode, Mode::Preview(_))
-            {
+            // Out of the way until the pointer moves.
+            if let PointerEventKind::Enter { serial } = event.kind {
                 pointer.set_cursor(serial, None, 0, 0);
             }
+            self.on_pointer(pointer, event);
         }
     }
 }

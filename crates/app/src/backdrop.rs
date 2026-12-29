@@ -1,7 +1,7 @@
 //! Prepares the configured backdrop off the UI thread, so that a large or broken wallpaper can
 //! neither delay nor prevent locking.
 
-use std::{fs::File, io::Read, path::Path, thread};
+use std::{fs::File, io::Read, path::Path, sync::mpsc, thread};
 
 use anyhow::{Context, Result, anyhow, bail};
 use mlock_core::config::{BackgroundConfig, BackgroundKind};
@@ -11,18 +11,24 @@ use smithay_client_toolkit::reexports::calloop::channel;
 /// Keeps a wrong path from exhausting memory, which would kill the lockscreen.
 const MAX_SHADER_BYTES: u64 = 256 * 1024;
 
-/// The channel closes without a message if there is nothing to show; failures are logged.
-pub fn spawn(config: BackgroundConfig) -> Result<channel::Channel<Backdrop>> {
+/// Answers each configuration with its backdrop, or an error. Skips outdated configurations.
+pub fn spawn() -> Result<(
+    mpsc::Sender<BackgroundConfig>,
+    channel::Channel<Result<Backdrop>>,
+)> {
+    let (requests, requests_rx) = mpsc::channel::<BackgroundConfig>();
     let (sender, receiver) = channel::channel();
     thread::Builder::new()
         .name("backdrop".into())
-        .spawn(move || match load(&config) {
-            Ok(Backdrop::None) => {}
-            // The UI may be gone already.
-            Ok(backdrop) => drop(sender.send(backdrop)),
-            Err(error) => log::error!("{error:#}; using the plain background"),
+        .spawn(move || {
+            while let Ok(config) = requests_rx.recv() {
+                let config = requests_rx.try_iter().last().unwrap_or(config);
+                if sender.send(load(&config)).is_err() {
+                    break;
+                }
+            }
         })?;
-    Ok(receiver)
+    Ok((requests, receiver))
 }
 
 fn load(config: &BackgroundConfig) -> Result<Backdrop> {

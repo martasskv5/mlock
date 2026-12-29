@@ -11,6 +11,7 @@ use mlock_core::{
     AuthStep, BackdropInputs, Config, Key, PromptKind, SessionCapabilities, UiState,
     clock::format_now,
     layout::{ClockText, build_scene},
+    menu::Menu,
 };
 use mlock_render::{Backdrop, Renderer, shaders, wallpaper};
 
@@ -26,6 +27,7 @@ fn main() -> Result<()> {
         date: format_now(&config.theme.date_format).context("bad date format")?,
     };
     let mut renderer = Renderer::new()?;
+    let no_menu = Menu::new(Vec::new());
 
     let prompt = || AuthStep::Prompt {
         kind: PromptKind::Secret,
@@ -34,7 +36,15 @@ fn main() -> Result<()> {
     let (mut lock, _) = UiState::new(SessionCapabilities::LOCK, Some("alice".into()));
     lock.apply(prompt());
     let mut save = |name: &str, state: &UiState, inputs, width, height| -> Result<()> {
-        let scene = build_scene(state, &config.theme, &clock, inputs, width, height);
+        let scene = build_scene(
+            state,
+            (&no_menu, false),
+            &config,
+            &clock,
+            inputs,
+            width,
+            height,
+        );
         let rgba = renderer.render_to_image(&scene, width, height)?;
         write_ppm(&dir.join(format!("{name}.ppm")), &rgba, width, height)
     };
@@ -63,7 +73,15 @@ fn main() -> Result<()> {
         let source = shaders::preset(name).context("missing preset")?;
         renderer.set_backdrop(Backdrop::Shader(source.into()))?;
         for (suffix, width, height) in [("", 1920, 1080), ("-portrait", 1080, 1920)] {
-            let scene = build_scene(&greeter, &config.theme, &clock, animated, width, height);
+            let scene = build_scene(
+                &greeter,
+                (&no_menu, false),
+                &config,
+                &clock,
+                animated,
+                width,
+                height,
+            );
             write_ppm(
                 &dir.join(format!("{name}{suffix}.ppm")),
                 &renderer.render_to_image(&scene, width, height)?,
@@ -78,7 +96,15 @@ fn main() -> Result<()> {
         let image = wallpaper::load(path.as_ref(), 24.0)?;
         println!("wallpaper loaded in {:?}", start.elapsed());
         renderer.set_backdrop(Backdrop::Image(image))?;
-        let scene = build_scene(&greeter, &config.theme, &clock, animated, 1920, 1080);
+        let scene = build_scene(
+            &greeter,
+            (&no_menu, false),
+            &config,
+            &clock,
+            animated,
+            1920,
+            1080,
+        );
         write_ppm(
             &dir.join("image.ppm"),
             &renderer.render_to_image(&scene, 1920, 1080)?,

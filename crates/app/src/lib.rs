@@ -2,7 +2,9 @@
 
 mod backdrop;
 pub mod cli;
+mod controls;
 mod preview;
+mod sessions;
 mod wayland;
 mod wiping_alloc;
 mod worker;

@@ -13,6 +13,7 @@ mlock-auth.workspace = true
 mlock-core.workspace = true
 mlock-render.workspace = true
 smithay-client-toolkit.workspace = true
+xkbcommon.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

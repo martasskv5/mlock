@@ -30,6 +30,7 @@ tempfile = "3"
 thiserror = "2"
 toml = "1"
 wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
+xkbcommon = "0.8"
 zeroize = "1"
 
 [profile.release]

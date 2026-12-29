@@ -1,6 +1,7 @@
 //! End-to-end checks inside a nested compositor, driven by a virtual keyboard.
 //!
-//! `lock` locks the compositor, `greeter` logs in through a mock greetd. Both type a wrong and
+//! `lock` locks the compositor and changes the background through the settings popover, `greeter`
+//! logs in through a mock greetd after picking a user and a session there. Both type a wrong and
 //! then the right password. Neither runs against a real session, PAM or greetd; see
 //! `scripts/nested-test.sh`.
 
@@ -15,13 +16,15 @@ use anyhow::{Result, bail, ensure};
 use greetd_ipc::{AuthMessageType, ErrorType, Request, Response, codec::SyncCodec};
 use mlock::cli::Mode;
 use mlock_auth::{AuthBackend, AuthError};
-use mlock_core::{AuthStep, Config, PromptKind, Secret};
+use mlock_core::{AuthStep, Config, PromptKind, Secret, accounts, sessions};
 use smithay_client_toolkit::reexports::{
     client::{
         Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
         globals::{GlobalListContents, registry_queue_init},
         protocol::{
             wl_keyboard::{KeyState, KeymapFormat},
+            wl_output::{self, Transform, WlOutput},
+            wl_pointer::ButtonState,
             wl_registry::{self, WlRegistry},
             wl_seat::{self, WlSeat},
         },
@@ -29,6 +32,10 @@ use smithay_client_toolkit::reexports::{
     protocols_misc::zwp_virtual_keyboard_v1::client::{
         zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 as Manager,
         zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 as VirtualKeyboard,
+    },
+    protocols_wlr::virtual_pointer::v1::client::{
+        zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 as PointerManager,
+        zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1 as VirtualPointer,
     },
 };
 
@@ -101,10 +108,14 @@ fn main() -> Result<()> {
 }
 
 fn lock(config: &Path) -> Result<()> {
-    let typist = Typist::spawn(&["ab", PASSWORD])?;
+    // The gear opens the popover; the third background is always a shader.
+    let typist = Typist::spawn(&["ab\n", "@", "vvv\n", "!", "abc\n"])?;
+    let mut config = Config::load(config)?;
+    // A wrong key press must not suspend the machine.
+    config.lock.power_actions.clear();
     mlock::run(
         Mode::Lock,
-        Config::load(config)?,
+        config,
         Box::new(ScriptedBackend::default()),
         Some("tester".into()),
     )?;
@@ -116,8 +127,9 @@ fn greeter(config: &Path) -> Result<()> {
     let socket = Path::new(&std::env::var("XDG_RUNTIME_DIR")?).join("greetd.sock");
     let listener = UnixListener::bind(&socket)?;
     let server = thread::spawn(move || mock_greetd(&listener));
-    // The username comes first, because the default config names no user.
-    let typist = Typist::spawn(&["cab", "ab", PASSWORD])?;
+    // The username comes first, because the default config names no user. Then the popover picks
+    // the first listed user and the last session.
+    let typist = Typist::spawn(&["cab\n", ",", "v\n", "^\n", "!", "ab\n", "abc\n"])?;
     // SAFETY: the other threads do not touch the environment.
     unsafe { std::env::set_var("GREETD_SOCK", &socket) };
     mlock::start(Mode::Greeter, config)?;
@@ -130,12 +142,15 @@ fn greeter(config: &Path) -> Result<()> {
 fn mock_greetd(listener: &UnixListener) -> Result<()> {
     let (mut stream, _) = listener.accept()?;
     let mut denied = false;
+    let mut users = vec!["cab".to_owned()];
+    users.extend(accounts::load().first().map(|user| user.name.clone()));
+    let mut created = Vec::new();
     loop {
         let request = Request::read_from(&mut stream)?;
         println!("greetd got {request:?}");
         let response = match request {
             Request::CreateSession { username } => {
-                ensure!(username == "cab", "unexpected user {username}");
+                created.push(username);
                 Response::AuthMessage {
                     auth_message_type: AuthMessageType::Secret,
                     auth_message: "Password: ".into(),
@@ -154,10 +169,19 @@ fn mock_greetd(listener: &UnixListener) -> Result<()> {
                 }
             }
             Request::CancelSession => Response::Success,
-            Request::StartSession { cmd, .. } => {
+            Request::StartSession { cmd, env } => {
                 Response::Success.write_to(&mut stream)?;
                 ensure!(denied, "the wrong password was never sent");
-                ensure!(cmd == Config::default().greeter.command, "wrong command");
+                created.dedup();
+                ensure!(
+                    created == users,
+                    "logged in {created:?} instead of {users:?}"
+                );
+                let session = sessions::load().pop();
+                let session = session.ok_or_else(|| anyhow::anyhow!("no sessions installed"))?;
+                ensure!(cmd == session.command, "wrong command {cmd:?}");
+                let desktop = format!("XDG_SESSION_DESKTOP={}", session.id);
+                ensure!(env.contains(&desktop), "wrong environment {env:?}");
                 return Ok(());
             }
         };
@@ -165,13 +189,26 @@ fn mock_greetd(listener: &UnixListener) -> Result<()> {
     }
 }
 
-/// A virtual keyboard whose evdev codes 1, 2, 3 type `abc` and 4 is Enter.
+/// A virtual keyboard and mouse, driven by text: `abc` and newline are themselves, `,` is
+/// `Ctrl+,`, `^` Up, `v` Down, `!` Escape and `@` clicks the settings gear.
 struct Typist {
     queue: EventQueue<Client>,
+    client: Client,
     keyboard: VirtualKeyboard,
+    pointer: VirtualPointer,
 }
 
-struct Client;
+/// The position of each character is its evdev code minus one.
+const KEYS: &str = "abc\n,^v!";
+
+/// Size of the first output.
+#[derive(Default)]
+struct Client {
+    width: u32,
+    height: u32,
+    /// Set for a nested niri, which applies this to the virtual pointer as well.
+    is_flipped: bool,
+}
 
 impl Typist {
     fn connect() -> Result<Self> {
@@ -181,36 +218,83 @@ impl Typist {
         let seat: WlSeat = globals.bind(&qh, 1..=7, ())?;
         let manager: Manager = globals.bind(&qh, 1..=1, ())?;
         let keyboard = manager.create_virtual_keyboard(&seat, &qh, ());
+        let output: WlOutput = globals.bind(&qh, 1..=4, ())?;
+        let pointers: PointerManager = globals.bind(&qh, 2..=2, ())?;
+        let pointer =
+            pointers.create_virtual_pointer_with_output(Some(&seat), Some(&output), &qh, ());
+        let mut client = Client::default();
         let keymap = keymap()?;
         keyboard.keymap(
             KeymapFormat::XkbV1.into(),
             std::os::fd::AsFd::as_fd(&keymap),
             keymap.metadata()?.len() as u32,
         );
-        queue.roundtrip(&mut Client)?;
-        Ok(Self { queue, keyboard })
+        queue.roundtrip(&mut client)?;
+        Ok(Self {
+            queue,
+            client,
+            keyboard,
+            pointer,
+        })
     }
 
     /// Types `lines` one after another, leaving time for the UI to appear and react.
     fn spawn(lines: &'static [&'static str]) -> Result<thread::JoinHandle<Result<()>>> {
         let mut typist = Self::connect()?;
         Ok(thread::spawn(move || {
-            for line in lines {
-                thread::sleep(Duration::from_millis(1500));
-                typist.type_line(line)?;
+            for (index, line) in lines.iter().enumerate() {
+                let pause = if index == 0 { 1500 } else { 800 };
+                thread::sleep(Duration::from_millis(pause));
+                typist.type_line(line, index == 0)?;
             }
             Ok(())
         }))
     }
 
-    fn type_line(&mut self, text: &str) -> Result<()> {
-        let codes = text.bytes().map(|b| u32::from(b - b'a' + 1)).chain([4]);
-        for (index, code) in codes.enumerate() {
+    /// Clicks where the default configuration puts the gear.
+    fn click_gear(&mut self) -> Result<()> {
+        let (width, height) = (self.client.width as f32, self.client.height as f32);
+        let distance = (32.0 + 13.0) * (height / 1080.0).min(width / 1000.0).max(0.3);
+        let (x, y) = ((width - distance) as u32, (height - distance) as u32);
+        let y = if self.client.is_flipped {
+            self.client.height - y
+        } else {
+            y
+        };
+        // Twice, because only a motion after the pointer entered shows the cursor.
+        for x in [x - 1, x] {
+            self.pointer
+                .motion_absolute(0, x, y, self.client.width, self.client.height);
+            self.pointer.frame();
+            self.queue.roundtrip(&mut self.client)?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.pointer.button(0, 0x110, state);
+            self.pointer.frame();
+            self.queue.roundtrip(&mut self.client)?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    fn type_line(&mut self, text: &str, hold_first: bool) -> Result<()> {
+        for (index, key) in text.chars().enumerate() {
+            if key == '@' {
+                self.click_gear()?;
+                continue;
+            }
+            let Some(code) = KEYS.find(key) else {
+                bail!("no key types {key:?}");
+            };
+            // Control is bit 2 of every XKB modifier mask.
+            let modifiers = if key == ',' { 4 } else { 0 };
+            self.keyboard.modifiers(modifiers, 0, 0, 0);
             for state in [KeyState::Pressed, KeyState::Released] {
-                self.keyboard.key(0, code, state.into());
-                self.queue.roundtrip(&mut Client)?;
+                self.keyboard.key(0, code as u32 + 1, state.into());
+                self.queue.roundtrip(&mut self.client)?;
                 // Hold the first key past the repeat delay: held text must not repeat.
-                let hold = index == 0 && state == KeyState::Pressed;
+                let hold = hold_first && index == 0 && state == KeyState::Pressed;
                 thread::sleep(Duration::from_millis(if hold { 900 } else { 40 }));
             }
         }
@@ -229,10 +313,12 @@ fn keymap() -> Result<std::fs::File> {
     std::fs::remove_file(&path)?;
     file.write_all(
         b"xkb_keymap {
-xkb_keycodes { minimum = 8; maximum = 255; <A> = 9; <B> = 10; <C> = 11; <RET> = 12; };
+xkb_keycodes { minimum = 8; maximum = 255; <A> = 9; <B> = 10; <C> = 11; <RET> = 12;
+    <COM> = 13; <UP> = 14; <DOWN> = 15; <ESC> = 16; };
 xkb_types { include \"complete\" };
 xkb_compatibility { include \"complete\" };
-xkb_symbols { key <A> { [a] }; key <B> { [b] }; key <C> { [c] }; key <RET> { [Return] }; };
+xkb_symbols { key <A> { [a] }; key <B> { [b] }; key <C> { [c] }; key <RET> { [Return] };
+    key <COM> { [comma] }; key <UP> { [Up] }; key <DOWN> { [Down] }; key <ESC> { [Escape] }; };
 };\0",
     )?;
     Ok(file)
@@ -249,6 +335,28 @@ impl Dispatch<WlRegistry, GlobalListContents> for Client {
     ) {
     }
 }
+impl Dispatch<WlOutput, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_output::Event::Mode { width, height, .. } => {
+                (client.width, client.height) = (width as u32, height as u32);
+            }
+            wl_output::Event::Geometry { transform, .. } => {
+                client.is_flipped = transform
+                    .into_result()
+                    .is_ok_and(|t| t == Transform::Flipped180);
+            }
+            _ => {}
+        }
+    }
+}
 impl Dispatch<WlSeat, ()> for Client {
     fn event(
         _: &mut Self,
@@ -262,3 +370,5 @@ impl Dispatch<WlSeat, ()> for Client {
 }
 delegate_noop!(Client: ignore Manager);
 delegate_noop!(Client: ignore VirtualKeyboard);
+delegate_noop!(Client: ignore PointerManager);
+delegate_noop!(Client: ignore VirtualPointer);

@@ -35,6 +35,9 @@ impl Animation {
     /// The backdrop is ready to be drawn.
     pub fn reveal(&mut self, is_shader: bool, dim: f32, now: Instant) {
         self.is_shader = is_shader;
+        // From the plain background, also when replacing another backdrop.
+        self.dim.value = 1.0;
+        self.dim.velocity = 0.0;
         self.dim.target = dim;
         self.last_step = now;
         self.last_input = now;

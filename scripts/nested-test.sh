@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: nested-test.sh [lock|greeter] [Hyprland|niri] [CONFIG]
-# Tests locking and unlocking, or a greetd login against a mock, inside a nested compositor window.
+# Tests locking and unlocking, or a greetd login against a mock, inside a nested compositor. Niri runs inside an invisible weston.
 # The nested compositor gets a private XDG_RUNTIME_DIR, so the running session cannot be locked.
 set -eu
 cd "$(dirname "$0")/.."
@@ -11,14 +11,27 @@ export MLOCK_TEST_CONFIG=${3:+$(realpath "$3")}
 cargo build -q -p mlock --example nested_e2e
 binary=$PWD/target/debug/examples/nested_e2e
 
-case ${WAYLAND_DISPLAY:?run this from a Wayland session} in
-/*) parent=$WAYLAND_DISPLAY ;;
-*) parent=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;;
-esac
 # Short on purpose: Unix socket paths are limited to 108 bytes.
 dir=$(mktemp -d /tmp/mlk.XXXX)
-trap 'rm -rf "$dir"' EXIT
 chmod 700 "$dir"
+trap 'kill ${weston-} 2>/dev/null; rm -rf "$dir"' EXIT
+if [ "$compositor" = niri ]; then
+    # An invisible parent, because a desktop may slow windows that are off-screen down to one frame
+    # per second, and niri then handles input just as slowly. Hyprland cannot run inside weston.
+    XDG_RUNTIME_DIR=$dir weston --backend=headless --renderer=gl --refresh-rate=60000 \
+        --width=1280 --height=800 --socket=parent --no-config --idle-time=0 >"$dir/weston" 2>&1 &
+    weston=$!
+    for _ in $(seq 50); do
+        [ -S "$dir/parent" ] && break
+        sleep 0.1
+    done
+    parent=$dir/parent
+else
+    case ${WAYLAND_DISPLAY:?run this from a Wayland session} in
+    /*) parent=$WAYLAND_DISPLAY ;;
+    *) parent=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;;
+    esac
+fi
 case $compositor in
 Hyprland)
     config=$dir/hyprland.lua
@@ -52,7 +65,7 @@ cat >"$dir/run.sh" <<EOF
 #!/bin/sh
 $prepare
 status=0
-WAYLAND_DEBUG=client "$binary" $scenario "\$MLOCK_TEST_CONFIG" >"$dir/out" 2>"$dir/wire" || status=\$?
+RUST_LOG=mlock=info WAYLAND_DEBUG=client "$binary" $scenario "\$MLOCK_TEST_CONFIG" >"$dir/out" 2>"$dir/wire" || status=\$?
 echo "\$status" >"$dir/status"
 $quit
 EOF
@@ -68,6 +81,8 @@ if [ "$(cat "$dir/status" 2>/dev/null)" != 0 ]; then
     grep -v '^\[' "$dir/wire" | tail -n 20 || true
     exit 1
 fi
+
+grep "chose " "$dir/wire" || { echo "FAILED: the popover did nothing"; exit 1; }
 
 if [ "$scenario" != lock ]; then
     echo "PASSED $scenario on $compositor"
