@@ -1,0 +1,23 @@
+# mlock configuration. Install as /etc/mlock/config.toml, readable by everyone:
+# the lockscreen (your user) and the greeter (greetd's user) share it.
+# Every key is optional; these are the defaults.
+
+[theme]
+background = "#11111b"
+text = "#cdd6f4"
+muted = "#9399b2"
+field = "#1e1e2e"
+accent = "#89b4fa"
+error = "#f38ba8"
+font_family = "sans-serif"
+clock_format = "%H:%M"
+date_format = "%A, %-d %B"
+
+[lock]
+# File name below /etc/pam.d
+pam_service = "mlock"
+
+[greeter]
+# default_user = "alice"   # skips the username prompt
+command = ["start-hyprland"]
+env = []

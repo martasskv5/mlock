@@ -1,0 +1,17 @@
+[package]
+name = "mlock-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+greetd_ipc.workspace = true
+libc.workspace = true
+log.workspace = true
+mlock-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

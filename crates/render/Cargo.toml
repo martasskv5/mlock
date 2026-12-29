@@ -1,0 +1,14 @@
+[package]
+name = "mlock-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glyphon.workspace = true
+log.workspace = true
+mlock-core.workspace = true
+pollster.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true

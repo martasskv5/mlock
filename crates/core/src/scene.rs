@@ -1,0 +1,136 @@
+//! Resolution-dependent draw list. Everything is in physical pixels, origin top-left.
+
+use serde::{Deserialize, Deserializer, de::Error};
+
+/// Non-premultiplied sRGB colour, components in `0.0..=1.0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const TRANSPARENT: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.0,
+    };
+
+    pub const fn rgb8(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    /// Parses `#rrggbb` or `#rrggbbaa`.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let digits = text.strip_prefix('#')?;
+        if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
+        let mut color = Self::rgb8(byte(0)?, byte(2)?, byte(4)?);
+        if digits.len() == 8 {
+            color.a = f32::from(byte(6)?) / 255.0;
+        }
+        Some(color)
+    }
+
+    /// Scales the alpha channel.
+    pub fn fade(self, factor: f32) -> Self {
+        Self {
+            a: (self.a * factor).clamp(0.0, 1.0),
+            ..self
+        }
+    }
+
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            r: lerp(self.r, other.r),
+            g: lerp(self.g, other.g),
+            b: lerp(self.b, other.b),
+            a: lerp(self.a, other.a),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::from_hex(&text)
+            .ok_or_else(|| D::Error::custom(format!("`{text}` is not #rrggbb or #rrggbbaa")))
+    }
+}
+
+/// An anti-aliased rounded rectangle with an optional inner border.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectShape {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Clamped by the renderer to half the shorter side.
+    pub radius: f32,
+    pub fill: Color,
+    /// Drawn inside the rectangle; `0.0` disables it.
+    pub border_width: f32,
+    pub border: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    /// `x` is the left edge.
+    Left,
+    /// `x` is the horizontal centre.
+    Center,
+    /// `x` is the right edge.
+    Right,
+}
+
+/// A single line of text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    /// Horizontal anchor, interpreted by `align`.
+    pub x: f32,
+    /// Vertical centre of the line.
+    pub y: f32,
+    /// Font size in pixels.
+    pub size: f32,
+    /// Family name, or a generic one (`sans-serif`, `serif`, `monospace`).
+    pub family: String,
+    /// CSS weight, `100..=900`.
+    pub weight: u16,
+    pub color: Color,
+    pub align: TextAlign,
+}
+
+/// One frame: the background, then `rects` in order, then `texts` on top.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    pub background: Color,
+    pub rects: Vec<RectShape>,
+    pub texts: Vec<TextRun>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_colors() {
+        assert_eq!(Color::from_hex("#ff0000"), Some(Color::rgb8(255, 0, 0)));
+        assert_eq!(Color::from_hex("#00000000"), Some(Color::TRANSPARENT));
+        for bad in ["ff0000", "#fff", "#gg0000", "#+10000", "#é0000", ""] {
+            assert_eq!(Color::from_hex(bad), None, "{bad}");
+        }
+    }
+}

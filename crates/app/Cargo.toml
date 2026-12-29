@@ -1,0 +1,16 @@
+[package]
+name = "mlock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+log.workspace = true
+mlock-auth.workspace = true
+mlock-core.workspace = true
+mlock-render.workspace = true
+smithay-client-toolkit.workspace = true
+zeroize.workspace = true

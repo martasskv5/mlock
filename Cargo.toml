@@ -1,6 +1,36 @@
-[package]
-name = "mlock"
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/render", "crates/auth", "crates/app"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 
-[dependencies]
+[workspace.dependencies]
+mlock-core = { path = "crates/core" }
+mlock-render = { path = "crates/render" }
+mlock-auth = { path = "crates/auth" }
+
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+env_logger = "0.11"
+# glyphon 0.12 requires wgpu 30; bump both together.
+glyphon = "0.12"
+greetd_ipc = { version = "0.10", features = ["sync-codec"] }
+libc = "0.2"
+log = "0.4"
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smithay-client-toolkit = { version = "0.21", features = ["system"] }
+tempfile = "3"
+thiserror = "2"
+toml = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
+zeroize = "1"
+
+[profile.release]
+lto = "thin"
+strip = true

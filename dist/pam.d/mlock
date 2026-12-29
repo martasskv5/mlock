@@ -1,0 +1,4 @@
+#%PAM-1.0
+# Only the auth stack is used: mlock never opens a session.
+auth      include   login
+account   include   login
