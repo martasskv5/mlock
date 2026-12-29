@@ -1,6 +1,8 @@
 //! The one Vulkan renderer shared by every mode and output.
 
 mod backdrop;
+mod icons;
+mod overlay;
 mod rects;
 pub mod shaders;
 mod text;
@@ -13,7 +15,9 @@ use glyphon::{
     Cache, FontSystem, Resolution, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
     Viewport,
 };
-use mlock_core::{Scene, TextAlign};
+use icons::{ICON_ATTRIBUTES, IconInstance};
+use mlock_core::{Scene, TextAlign, TextRun};
+use overlay::{OverlayCache, OverlayRenderer, PanelInstance};
 use rects::{RECT_ATTRIBUTES, RectInstance};
 use text::{CachedText, TextKey};
 pub use wgpu::rwh;
@@ -48,8 +52,12 @@ pub enum FrameOutcome {
 
 struct FormatResources {
     rect_pipeline: wgpu::RenderPipeline,
+    icon_pipeline: wgpu::RenderPipeline,
+    panel_pipeline: wgpu::RenderPipeline,
+    blit_pipeline: wgpu::RenderPipeline,
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
+    overlay_text_renderer: TextRenderer,
     viewport: Viewport,
 }
 
@@ -67,14 +75,23 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     rect_shader: wgpu::ShaderModule,
+    icon_shader: wgpu::ShaderModule,
     rect_pipeline_layout: wgpu::PipelineLayout,
+    panel_pipeline_layout: wgpu::PipelineLayout,
+    blit_pipeline_layout: wgpu::PipelineLayout,
     viewport_buffer: wgpu::Buffer,
     viewport_bind_group: wgpu::BindGroup,
     backdrop: backdrop::BackdropRenderer,
+    overlay_renderer: OverlayRenderer,
+    overlay_cache: OverlayCache,
     formats: HashMap<wgpu::TextureFormat, FormatResources>,
     rect_buffer: wgpu::Buffer,
     rect_buffer_size: u64,
     rect_data: Vec<RectInstance>,
+    icon_buffer: wgpu::Buffer,
+    icon_buffer_size: u64,
+    icon_data: Vec<IconInstance>,
+    panel_buffer: wgpu::Buffer,
     glyphon_cache: Cache,
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -135,6 +152,10 @@ impl Renderer {
             label: Some("mlock rect shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("rect.wgsl").into()),
         });
+        let icon_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mlock icon shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("icon.wgsl").into()),
+        });
 
         let viewport_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mlock viewport layout"),
@@ -153,6 +174,19 @@ impl Renderer {
         let rect_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mlock rect pipeline layout"),
             bind_group_layouts: &[Some(&viewport_layout)],
+            immediate_size: 0,
+        });
+
+        let overlay_renderer = OverlayRenderer::new(&device);
+        let panel_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mlock panel pipeline layout"),
+                bind_group_layouts: &[Some(&viewport_layout), Some(&overlay_renderer.blur_layout)],
+                immediate_size: 0,
+            });
+        let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mlock blit pipeline layout"),
+            bind_group_layouts: &[Some(&overlay_renderer.blit_layout)],
             immediate_size: 0,
         });
 
@@ -183,6 +217,19 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let icon_buffer_size = 4096;
+        let icon_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mlock icon instances"),
+            size: icon_buffer_size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let panel_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mlock panel instance"),
+            size: std::mem::size_of::<PanelInstance>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let glyphon_cache = Cache::new(&device);
         let backdrop = backdrop::BackdropRenderer::new(&device);
 
@@ -192,14 +239,23 @@ impl Renderer {
             device,
             queue,
             rect_shader,
+            icon_shader,
             rect_pipeline_layout,
+            panel_pipeline_layout,
+            blit_pipeline_layout,
             viewport_buffer,
             viewport_bind_group,
             backdrop,
+            overlay_renderer,
+            overlay_cache: OverlayCache::new(),
             formats: HashMap::new(),
             rect_buffer,
             rect_buffer_size,
             rect_data: Vec::new(),
+            icon_buffer,
+            icon_buffer_size,
+            icon_data: Vec::new(),
+            panel_buffer,
             glyphon_cache,
             font_system,
             swash_cache: SwashCache::new(),
@@ -498,6 +554,118 @@ impl Renderer {
                 cache: None,
             });
 
+        let icon_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mlock icon pipeline"),
+                layout: Some(&self.rect_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.icon_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<IconInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &ICON_ATTRIBUTES,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.icon_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    strip_index_format: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let panel_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mlock panel pipeline"),
+                layout: Some(&self.panel_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.overlay_renderer.panel_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<PanelInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &RECT_ATTRIBUTES,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.overlay_renderer.panel_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    strip_index_format: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let blit_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mlock blit pipeline"),
+                layout: Some(&self.blit_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.overlay_renderer.blit_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.overlay_renderer.blit_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
         let mut text_atlas = TextAtlas::with_color_mode(
             &self.device,
             &self.queue,
@@ -514,12 +682,25 @@ impl Renderer {
             },
             None,
         );
+        let overlay_text_renderer = TextRenderer::new(
+            &mut text_atlas,
+            &self.device,
+            wgpu::MultisampleState {
+                count: 1,
+                ..Default::default()
+            },
+            None,
+        );
         let viewport = Viewport::new(&self.device, &self.glyphon_cache);
 
         FormatResources {
             rect_pipeline,
+            icon_pipeline,
+            panel_pipeline,
+            blit_pipeline,
             text_atlas,
             text_renderer,
+            overlay_text_renderer,
             viewport,
         }
     }
@@ -529,14 +710,15 @@ impl Renderer {
         format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-        scene: &Scene,
+        texts: &[TextRun],
         frame: u64,
+        overlay: bool,
     ) -> Result<(), RenderError> {
-        let mut placements = Vec::with_capacity(scene.texts.len());
+        let mut placements = Vec::with_capacity(texts.len());
         {
             let font_system = &mut self.font_system;
             let cache = &mut self.text_cache;
-            for run in &scene.texts {
+            for run in texts {
                 if !(run.size.is_finite()
                     && run.size > 0.0
                     && run.x.is_finite()
@@ -599,8 +781,12 @@ impl Renderer {
                 custom_glyphs: &[],
             })
         });
-        resources
-            .text_renderer
+        let renderer = if overlay {
+            &mut resources.overlay_text_renderer
+        } else {
+            &mut resources.text_renderer
+        };
+        renderer
             .prepare(
                 device,
                 queue,
@@ -623,10 +809,19 @@ impl Renderer {
         scene: &Scene,
     ) -> Result<(), RenderError> {
         self.ensure_format_resources(format);
+        let scene_overlay = scene.overlay.as_ref();
+        if scene_overlay.is_none() {
+            self.overlay_cache.clear();
+        }
 
         self.rect_data.clear();
         self.rect_data
             .extend(scene.rects.iter().map(RectInstance::from_shape));
+        let base_rect_count = self.rect_data.len();
+        if let Some(overlay) = scene_overlay {
+            self.rect_data
+                .extend(overlay.rects.iter().map(RectInstance::from_shape));
+        }
         let rect_bytes = (self.rect_data.len() as u64)
             .saturating_mul(std::mem::size_of::<RectInstance>() as u64);
         if rect_bytes > self.rect_buffer_size {
@@ -643,7 +838,43 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.rect_buffer, 0, bytemuck::cast_slice(&self.rect_data));
         }
-        let instance_count = self.rect_data.len().min(u32::MAX as usize) as u32;
+        let overlay_rect_count = self.rect_data.len() - base_rect_count;
+        let overlay_rect_offset =
+            (base_rect_count as u64) * std::mem::size_of::<RectInstance>() as u64;
+
+        self.icon_data.clear();
+        self.icon_data
+            .extend(scene.icons.iter().filter_map(IconInstance::from_icon));
+        let base_icon_count = self.icon_data.len();
+        if let Some(overlay) = scene_overlay {
+            self.icon_data
+                .extend(overlay.icons.iter().filter_map(IconInstance::from_icon));
+        }
+        let icon_bytes = (self.icon_data.len() as u64)
+            .saturating_mul(std::mem::size_of::<IconInstance>() as u64);
+        if icon_bytes > self.icon_buffer_size {
+            let new_size = icon_bytes.next_power_of_two().max(4096);
+            self.icon_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mlock icon instances"),
+                size: new_size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.icon_buffer_size = new_size;
+        }
+        if !self.icon_data.is_empty() {
+            self.queue
+                .write_buffer(&self.icon_buffer, 0, bytemuck::cast_slice(&self.icon_data));
+        }
+        let overlay_icon_count = self.icon_data.len() - base_icon_count;
+        let overlay_icon_offset =
+            (base_icon_count as u64) * std::mem::size_of::<IconInstance>() as u64;
+
+        if let Some(overlay) = scene_overlay {
+            let panel = PanelInstance::from_overlay(overlay);
+            self.queue
+                .write_buffer(&self.panel_buffer, 0, bytemuck::bytes_of(&panel));
+        }
 
         let viewport = [width as f32, height as f32, 0.0, 0.0];
         self.queue
@@ -651,17 +882,206 @@ impl Renderer {
 
         let frame = self.text_frame;
         self.text_frame = self.text_frame.wrapping_add(1);
-        self.prepare_text(format, width, height, scene, frame)?;
+        self.prepare_text(format, width, height, &scene.texts, frame, false)?;
+        if let Some(overlay) = scene_overlay {
+            self.prepare_text(format, width, height, &overlay.texts, frame, true)?;
+        }
         self.backdrop
             .prepare(&self.device, &self.queue, format, width, height, scene);
 
         let clear = clear_color(scene.background);
-        {
+        let base_rect_count_u32 = base_rect_count.min(u32::MAX as usize) as u32;
+        let base_icon_count_u32 = base_icon_count.min(u32::MAX as usize) as u32;
+
+        if scene_overlay.is_some() {
+            let targets = self.overlay_cache.targets(
+                &self.device,
+                &self.overlay_renderer,
+                format,
+                width,
+                height,
+            );
             let Self {
                 device,
                 queue,
                 formats,
                 rect_buffer,
+                icon_buffer,
+                panel_buffer,
+                viewport_bind_group,
+                backdrop,
+                overlay_renderer,
+                ..
+            } = self;
+            let resources = formats
+                .get_mut(&format)
+                .ok_or_else(|| RenderError::Surface("format resources are missing".into()))?;
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("mlock-render overlay"),
+            });
+
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mlock base pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.base_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                backdrop.draw(&mut pass, format);
+                if base_rect_count_u32 > 0 {
+                    pass.set_pipeline(&resources.rect_pipeline);
+                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
+                    pass.set_vertex_buffer(0, rect_buffer.slice(..));
+                    pass.draw(0..4, 0..base_rect_count_u32);
+                }
+                if base_icon_count_u32 > 0 {
+                    pass.set_pipeline(&resources.icon_pipeline);
+                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
+                    pass.set_vertex_buffer(0, icon_buffer.slice(..));
+                    pass.draw(0..4, 0..base_icon_count_u32);
+                }
+                let text_result = resources.text_renderer.render(
+                    &resources.text_atlas,
+                    &resources.viewport,
+                    &mut pass,
+                );
+                drop(pass);
+                text_result.map_err(|error| RenderError::Text(error.to_string()))?;
+            }
+
+            let transparent = wgpu::Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mlock blur downsample pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.quarter_a_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(transparent),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&overlay_renderer.downsample_pipeline);
+                pass.set_bind_group(0, Some(&targets.base_blur_bind), &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mlock blur horizontal pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.quarter_b_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(transparent),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&overlay_renderer.horizontal_pipeline);
+                pass.set_bind_group(0, Some(&targets.quarter_a_bind), &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mlock blur vertical pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.quarter_a_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(transparent),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&overlay_renderer.vertical_pipeline);
+                pass.set_bind_group(0, Some(&targets.quarter_b_bind), &[]);
+                pass.draw(0..3, 0..1);
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mlock overlay pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(transparent),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&resources.blit_pipeline);
+                pass.set_bind_group(0, Some(&targets.base_blit_bind), &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&resources.panel_pipeline);
+                pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
+                pass.set_bind_group(1, Some(&targets.quarter_a_bind), &[]);
+                pass.set_vertex_buffer(0, panel_buffer.slice(..));
+                pass.draw(0..4, 0..1);
+                if overlay_rect_count > 0 {
+                    pass.set_pipeline(&resources.rect_pipeline);
+                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
+                    pass.set_vertex_buffer(0, rect_buffer.slice(overlay_rect_offset..));
+                    pass.draw(0..4, 0..overlay_rect_count.min(u32::MAX as usize) as u32);
+                }
+                if overlay_icon_count > 0 {
+                    pass.set_pipeline(&resources.icon_pipeline);
+                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
+                    pass.set_vertex_buffer(0, icon_buffer.slice(overlay_icon_offset..));
+                    pass.draw(0..4, 0..overlay_icon_count.min(u32::MAX as usize) as u32);
+                }
+                let text_result = resources.overlay_text_renderer.render(
+                    &resources.text_atlas,
+                    &resources.viewport,
+                    &mut pass,
+                );
+                drop(pass);
+                text_result.map_err(|error| RenderError::Text(error.to_string()))?;
+            }
+            queue.submit(Some(encoder.finish()));
+            resources.text_atlas.trim();
+        } else {
+            let Self {
+                device,
+                queue,
+                formats,
+                rect_buffer,
+                icon_buffer,
                 viewport_bind_group,
                 backdrop,
                 ..
@@ -690,11 +1110,17 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 backdrop.draw(&mut pass, format);
-                if instance_count > 0 {
+                if base_rect_count_u32 > 0 {
                     pass.set_pipeline(&resources.rect_pipeline);
                     pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
                     pass.set_vertex_buffer(0, rect_buffer.slice(..));
-                    pass.draw(0..4, 0..instance_count);
+                    pass.draw(0..4, 0..base_rect_count_u32);
+                }
+                if base_icon_count_u32 > 0 {
+                    pass.set_pipeline(&resources.icon_pipeline);
+                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
+                    pass.set_vertex_buffer(0, icon_buffer.slice(..));
+                    pass.draw(0..4, 0..base_icon_count_u32);
                 }
                 let text_result = resources.text_renderer.render(
                     &resources.text_atlas,
@@ -755,7 +1181,9 @@ fn glyphon_color(color: mlock_core::Color) -> glyphon::Color {
 mod tests {
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
-    use mlock_core::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun};
+    use mlock_core::{
+        BackdropInputs, Color, Icon, IconKind, Overlay, RectShape, Scene, TextAlign, TextRun,
+    };
 
     use super::*;
 
@@ -808,6 +1236,17 @@ mod tests {
             overlay: None,
             rects,
             texts,
+        }
+    }
+
+    fn icon_scene(background: Color, icons: Vec<Icon>) -> Scene {
+        Scene {
+            background,
+            backdrop: Default::default(),
+            icons,
+            overlay: None,
+            rects: Vec::new(),
+            texts: Vec::new(),
         }
     }
 
@@ -1286,5 +1725,413 @@ mod tests {
             .render_to_image(&scene, 16, 16)
             .expect("normal frame after bad image");
         assert_eq!(pixel(&image, 16, 8, 8), [1, 2, 3, 255]);
+    }
+
+    fn gear_icon(size: f32, rotation: f32) -> Icon {
+        Icon {
+            kind: IconKind::Gear,
+            x: 64.0,
+            y: 64.0,
+            size,
+            rotation,
+            color: Color::rgb8(255, 255, 255),
+        }
+    }
+
+    fn image_differs_beyond(a: &[u8], b: &[u8], tolerance: u8) -> bool {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .any(|(left, right)| {
+                left.iter()
+                    .zip(right)
+                    .any(|(&l, &r)| l.abs_diff(r) > tolerance)
+            })
+    }
+
+    #[test]
+    fn gear_icon_has_hole_ring_and_eight_fold_symmetry() {
+        let background = Color::rgb8(0, 0, 0);
+        let upright = render(
+            &icon_scene(background, vec![gear_icon(96.0, 0.0)]),
+            128,
+            128,
+        );
+        assert_eq!(pixel(&upright, 128, 64, 64), [0, 0, 0, 255]);
+        assert_eq!(pixel(&upright, 128, 84, 64), [255, 255, 255, 255]);
+
+        let rotated = render(
+            &icon_scene(
+                background,
+                vec![gear_icon(96.0, std::f32::consts::FRAC_PI_4)],
+            ),
+            128,
+            128,
+        );
+        assert!(
+            !image_differs_beyond(&upright, &rotated, 4),
+            "a 45 degree rotation should keep the 8-tooth gear within tolerance"
+        );
+
+        let half_tooth = render(
+            &icon_scene(
+                background,
+                vec![gear_icon(96.0, std::f32::consts::FRAC_PI_8)],
+            ),
+            128,
+            128,
+        );
+        let changed = upright
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(half_tooth.as_chunks::<4>().0.iter())
+            .filter(|(left, right)| {
+                left.iter()
+                    .zip(right.iter())
+                    .any(|(&l, &r)| l.abs_diff(r) > 8)
+            })
+            .count();
+        assert!(
+            changed > 100,
+            "a 22.5 degree rotation should move the teeth, changed {changed} pixels"
+        );
+    }
+
+    #[test]
+    fn check_icon_draws_and_invalid_icons_draw_nothing() {
+        let background = Color::rgb8(0, 0, 0);
+        let check = Icon {
+            kind: IconKind::Check,
+            x: 64.0,
+            y: 64.0,
+            size: 96.0,
+            rotation: 0.0,
+            color: Color::rgb8(255, 255, 255),
+        };
+        let image = render(&icon_scene(background, vec![check]), 128, 128);
+        let bright = image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 128)
+            .count();
+        assert!(bright > 100, "check icon drew {bright} bright pixels");
+
+        let degenerate = [
+            Icon { size: 0.0, ..check },
+            Icon {
+                size: -12.0,
+                ..check
+            },
+            Icon {
+                size: f32::NAN,
+                ..check
+            },
+            Icon {
+                x: f32::NAN,
+                ..check
+            },
+            Icon {
+                rotation: f32::NAN,
+                ..check
+            },
+        ];
+        for icon in degenerate {
+            let image = render(&icon_scene(background, vec![icon]), 64, 64);
+            assert!(
+                image
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| *pixel == [0, 0, 0, 255]),
+                "degenerate icon {icon:?} drew something"
+            );
+        }
+    }
+
+    fn overlay_panel(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        fill: Color,
+    ) -> RectShape {
+        RectShape {
+            x,
+            y,
+            width,
+            height,
+            radius,
+            fill,
+            border_width: 0.0,
+            border: Color::TRANSPARENT,
+        }
+    }
+
+    #[test]
+    fn overlay_blurs_edge_inside_panel_and_keeps_outside_exact() {
+        let background = Color::rgb8(0, 0, 0);
+        let right_half = solid_rect(100.0, 0.0, 100.0, 200.0, Color::rgb8(255, 255, 255));
+        let base_scene = scene(background, vec![right_half], Vec::new());
+        let base_image = render(&base_scene, 200, 200);
+
+        let tint = Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+        let overlay = Overlay {
+            panel: overlay_panel(50.0, 50.0, 100.0, 100.0, 16.0, tint),
+            opacity: 1.0,
+            rects: Vec::new(),
+            icons: Vec::new(),
+            texts: Vec::new(),
+        };
+        let image = render(
+            &Scene {
+                background,
+                backdrop: Default::default(),
+                rects: vec![right_half],
+                icons: Vec::new(),
+                texts: Vec::new(),
+                overlay: Some(overlay),
+            },
+            200,
+            200,
+        );
+
+        let centre = pixel(&image, 200, 100, 100);
+        assert!(
+            centre[0] > 40 && centre[0] < 215,
+            "blurred edge should be grey, got {centre:?}"
+        );
+        assert_eq!(centre[1], centre[0]);
+        assert_eq!(centre[2], centre[0]);
+        let row: Vec<u8> = (90..110).map(|x| pixel(&image, 200, x, 100)[0]).collect();
+        assert!(
+            row.iter().any(|&value| value > 20 && value < 235),
+            "row across the blurred edge is not smooth: {row:?}"
+        );
+        assert!(
+            row.windows(2)
+                .all(|pair| pair[0] <= pair[1].saturating_add(2)),
+            "row across the blurred edge is not smooth: {row:?}"
+        );
+
+        for y in 0..200 {
+            for x in 0..200 {
+                if !(50..150).contains(&x) || !(50..150).contains(&y) {
+                    assert_eq!(
+                        pixel(&image, 200, x, y),
+                        pixel(&base_image, 200, x, y),
+                        "outside panel pixel ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_full_tint_gives_exact_fill_colour() {
+        let fill = Color::rgb8(10, 120, 230);
+        let overlay = Overlay {
+            panel: overlay_panel(20.0, 20.0, 120.0, 120.0, 16.0, fill),
+            opacity: 1.0,
+            rects: Vec::new(),
+            icons: Vec::new(),
+            texts: Vec::new(),
+        };
+        let scene = Scene {
+            background: Color::rgb8(0, 0, 0),
+            backdrop: Default::default(),
+            rects: Vec::new(),
+            icons: Vec::new(),
+            texts: Vec::new(),
+            overlay: Some(overlay),
+        };
+        let image = render(&scene, 160, 160);
+        assert_eq!(pixel(&image, 160, 80, 80), [10, 120, 230, 255]);
+    }
+
+    #[test]
+    fn overlay_opacity_zero_matches_base_and_half_is_between() {
+        let background = Color::rgb8(0, 0, 0);
+        let white = solid_rect(0.0, 0.0, 120.0, 120.0, Color::rgb8(255, 255, 255));
+        let base_scene = scene(background, vec![white], Vec::new());
+        let base_image = render(&base_scene, 120, 120);
+
+        let panel = overlay_panel(20.0, 20.0, 80.0, 80.0, 12.0, Color::rgb8(200, 50, 10));
+        let with_opacity = |opacity: f32| {
+            let scene = Scene {
+                background,
+                backdrop: Default::default(),
+                rects: vec![white],
+                icons: Vec::new(),
+                texts: Vec::new(),
+                overlay: Some(Overlay {
+                    panel,
+                    opacity,
+                    rects: Vec::new(),
+                    icons: Vec::new(),
+                    texts: Vec::new(),
+                }),
+            };
+            render(&scene, 120, 120)
+        };
+
+        let zero = with_opacity(0.0);
+        assert_eq!(zero, base_image);
+
+        let full = with_opacity(1.0);
+        assert_eq!(pixel(&full, 120, 60, 60), [200, 50, 10, 255]);
+        let half = with_opacity(0.5);
+        let half_pixel = pixel(&half, 120, 60, 60);
+        assert_pixel_near(half_pixel, [228, 153, 133, 255], 2);
+        for channel in 0..3 {
+            assert!(
+                half_pixel[channel] < 255
+                    && half_pixel[channel] > pixel(&full, 120, 60, 60)[channel],
+                "half opacity channel {channel} is not between base and full: {half_pixel:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlay_text_is_visible_while_base_text_is_hidden() {
+        let background = Color::rgb8(0, 0, 0);
+        let base_text = TextRun {
+            x: 80.0,
+            y: 100.0,
+            ..centered_run("BASE", 80.0, 100.0)
+        };
+        let top_text = TextRun {
+            x: 240.0,
+            y: 100.0,
+            ..centered_run("TOP", 240.0, 100.0)
+        };
+        let overlay = Overlay {
+            panel: overlay_panel(10.0, 10.0, 300.0, 180.0, 0.0, Color::rgb8(0, 0, 0)),
+            opacity: 1.0,
+            rects: Vec::new(),
+            icons: Vec::new(),
+            texts: vec![top_text],
+        };
+        let scene = Scene {
+            background,
+            backdrop: Default::default(),
+            rects: Vec::new(),
+            icons: Vec::new(),
+            texts: vec![base_text],
+            overlay: Some(overlay),
+        };
+        let image = render(&scene, 320, 200);
+
+        for y in 0..200 {
+            for x in 0..160 {
+                assert!(
+                    pixel(&image, 320, x, y)[0] < 16,
+                    "base text should be hidden under the opaque panel at ({x}, {y})"
+                );
+            }
+        }
+        let mut bright = 0;
+        for y in 0..200 {
+            for x in 160..320 {
+                if pixel(&image, 320, x, y)[0] > 128 {
+                    bright += 1;
+                }
+            }
+        }
+        assert!(
+            bright > 20,
+            "overlay text should be visible, got {bright} bright pixels"
+        );
+    }
+
+    #[test]
+    fn overlay_icons_draw_above_panel_without_overwriting_base_icons() {
+        let background = Color::rgb8(0, 0, 0);
+        let base_icon = Icon {
+            kind: IconKind::Check,
+            x: 48.0,
+            y: 64.0,
+            size: 64.0,
+            rotation: 0.0,
+            color: Color::rgb8(0, 255, 0),
+        };
+        let top_icon = Icon {
+            kind: IconKind::Gear,
+            x: 160.0,
+            y: 64.0,
+            size: 64.0,
+            rotation: 0.0,
+            color: Color::rgb8(255, 0, 0),
+        };
+        let overlay = Overlay {
+            panel: overlay_panel(96.0, 16.0, 128.0, 96.0, 0.0, Color::rgb8(0, 0, 0)),
+            opacity: 1.0,
+            rects: Vec::new(),
+            icons: vec![top_icon],
+            texts: Vec::new(),
+        };
+        let image = render(
+            &Scene {
+                background,
+                backdrop: Default::default(),
+                rects: Vec::new(),
+                icons: vec![base_icon],
+                texts: Vec::new(),
+                overlay: Some(overlay),
+            },
+            256,
+            128,
+        );
+        let mut green = 0;
+        let mut red = 0;
+        for y in 0..128 {
+            for x in 0..256 {
+                let pixel = pixel(&image, 256, x, y);
+                if pixel[0] == 0 && pixel[1] > 128 && pixel[2] == 0 {
+                    green += 1;
+                }
+                if pixel[0] > 128 && pixel[1] == 0 && pixel[2] == 0 {
+                    red += 1;
+                }
+            }
+        }
+        assert!(green > 100, "base icon drew {green} green pixels");
+        assert!(red > 100, "overlay icon drew {red} red pixels");
+    }
+
+    #[test]
+    fn overlay_alternating_sizes_give_identical_pictures() {
+        let scene = Scene {
+            background: Color::rgb8(30, 60, 90),
+            backdrop: Default::default(),
+            rects: vec![solid_rect(
+                0.0,
+                0.0,
+                200.0,
+                100.0,
+                Color::rgb8(255, 255, 255),
+            )],
+            icons: Vec::new(),
+            texts: Vec::new(),
+            overlay: Some(Overlay {
+                panel: overlay_panel(10.0, 10.0, 80.0, 40.0, 8.0, Color::rgb8(200, 100, 50)),
+                opacity: 0.75,
+                rects: vec![solid_rect(20.0, 20.0, 20.0, 20.0, Color::rgb8(255, 0, 0))],
+                icons: Vec::new(),
+                texts: Vec::new(),
+            }),
+        };
+        let first = render(&scene, 200, 100);
+        let second = render(&scene, 100, 200);
+        assert_eq!(second.len(), 100 * 200 * 4);
+        let third = render(&scene, 200, 100);
+        assert_eq!(first.len(), 200 * 100 * 4);
+        assert_eq!(first, third);
     }
 }
