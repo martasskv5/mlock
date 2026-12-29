@@ -51,6 +51,16 @@ impl Color {
         }
     }
 
+    /// What is seen where `top` lies over this.
+    pub fn under(self, top: Self) -> Self {
+        let a = top.a + self.a * (1.0 - top.a);
+        let share = if a > 0.0 { top.a / a } else { 0.0 };
+        Self {
+            a,
+            ..self.mix(top, share)
+        }
+    }
+
     pub fn mix(self, other: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * t;
@@ -86,7 +96,7 @@ pub struct RectShape {
     pub border: Color,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     /// `x` is the left edge.
     Left,
@@ -107,13 +117,37 @@ impl TextAlign {
     }
 }
 
-/// A single line of text.
+/// How the characters of a text are arranged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextLayout {
+    /// Distance between two lines, as a multiple of the font size.
+    pub line_height: f32,
+    /// Added between two characters, as a multiple of the font size.
+    pub letter_spacing: f32,
+    /// Which side the lines share.
+    pub lines: TextAlign,
+    /// Puts every character in a cell of the same size, which block characters fill without gaps.
+    pub is_grid: bool,
+}
+
+impl Default for TextLayout {
+    fn default() -> Self {
+        Self {
+            line_height: 1.2,
+            letter_spacing: 0.0,
+            lines: TextAlign::Left,
+            is_grid: false,
+        }
+    }
+}
+
+/// A text of one or more lines.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRun {
     pub text: String,
     /// Horizontal anchor, interpreted by `align`.
     pub x: f32,
-    /// Vertical centre of the line.
+    /// Vertical centre of the lines.
     pub y: f32,
     /// Font size in pixels.
     pub size: f32,
@@ -126,7 +160,9 @@ pub struct TextRun {
     /// Longer text ends in an ellipsis.
     pub max_width: Option<f32>,
     pub color: Color,
+    /// Of the whole text.
     pub align: TextAlign,
+    pub layout: TextLayout,
 }
 
 /// Text filled with the blurred backdrop.
@@ -209,12 +245,14 @@ pub struct Overlay {
     pub texts: Vec<TextRun>,
 }
 
-/// One frame, bottom to top: the background colour, the backdrop if the renderer has one, `glass`,
+/// One frame, bottom to top: the background colour, the backdrop if the renderer has one, `shapes`, `glass`,
 /// `rects`, `images`, `icons` and `texts`, each in order, and finally the overlay in the same order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub background: Color,
     pub backdrop: BackdropInputs,
+    /// Below everything else, but not seen through the glass.
+    pub shapes: Vec<RectShape>,
     pub glass: Vec<GlassText>,
     pub rects: Vec<RectShape>,
     pub images: Vec<ImageShape>,

@@ -1,6 +1,6 @@
 //! Turns the UI state into a [`Scene`] for one output.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     GlassText, Icon, IconKind,
@@ -8,12 +8,13 @@ use crate::{
     clock,
     colors::ColorRef,
     config::Config,
+    figlet::{Figlet, FigletError},
     menu::Menu,
     motion::{Enter, Motion},
     music::Music,
-    scene::{BackdropInputs, Color, ImageShape, RectShape, Scene, TextAlign, TextRun},
+    scene::{BackdropInputs, Color, ImageShape, RectShape, Scene, TextAlign, TextLayout, TextRun},
     state::UiState,
-    widgets::{Anchor, Label, TextStyle, TypingIndicator, Widgets},
+    widgets::{Anchor, Label, LineAlign, TextStyle, TypingIndicator, Widgets},
 };
 
 /// Generous average width of a character, as a fraction of the font size.
@@ -27,9 +28,57 @@ pub struct LiveTexts {
     /// By the name of the label.
     pub labels: BTreeMap<String, String>,
     pub music: Music,
+    /// The loaded ones, by the name in the configuration.
+    pub figlets: BTreeMap<String, Figlet>,
+}
+
+/// A text as it is drawn.
+struct Content {
+    text: String,
+    /// Whether it consists of big letters made of small ones.
+    is_figlet: bool,
+}
+
+impl Content {
+    /// Height of the lines, as a multiple of the font size.
+    fn height(&self, line_height: f32) -> f32 {
+        let lines = self.text.lines().count().max(1) as f32;
+        if self.is_figlet {
+            lines * line_height
+        } else {
+            1.0 + (lines - 1.0) * line_height
+        }
+    }
 }
 
 impl LiveTexts {
+    /// Loads the figlet fonts. Texts whose font fails keep their normal look.
+    pub fn load_figlets(&mut self, widgets: &Widgets, home: Option<&Path>) -> Vec<String> {
+        let mut problems = Vec::new();
+        for font in widgets.figlets() {
+            if self.figlets.contains_key(font) {
+                continue;
+            }
+            match Figlet::load(font, home) {
+                Ok(figlet) => drop(self.figlets.insert(font.to_owned(), figlet)),
+                Err(FigletError::NotFound) => {
+                    problems.push(format!("The figlet font \"{font}\" is not installed"));
+                }
+                Err(error) => problems.push(format!("The figlet font \"{font}\": {error}")),
+            }
+        }
+        problems
+    }
+
+    fn content(&self, text: &str, style: &TextStyle) -> Content {
+        let figlet = self.figlets.get(style.figlet);
+        let art = figlet.and_then(|figlet| figlet.render(text));
+        Content {
+            is_figlet: art.is_some(),
+            text: art.unwrap_or_else(|| text.to_owned()),
+        }
+    }
+
     /// `outputs` has the latest output of the labels' commands.
     pub fn now(widgets: &Widgets, outputs: &BTreeMap<String, String>) -> Self {
         let format = |format: &str| clock::format_now(format).unwrap_or_default();
@@ -46,16 +95,18 @@ impl LiveTexts {
             date: format(&widgets.date.format),
             labels: widgets.labels.iter().map(label).collect(),
             music: Music::default(),
+            figlets: BTreeMap::new(),
         }
     }
 
-    /// Takes all but the music from [`Self::now`] and returns whether anything changed.
+    /// Takes all but the music and the fonts from [`Self::now`] and returns whether anything changed.
     pub fn refresh(&mut self, widgets: &Widgets, outputs: &BTreeMap<String, String>) -> bool {
         let now = Self::now(widgets, outputs);
         let texts = |live: &Self| (live.time.clone(), live.date.clone(), live.labels.clone());
         let has_changed = texts(&now) != texts(self);
         *self = Self {
             music: std::mem::take(&mut self.music),
+            figlets: std::mem::take(&mut self.figlets),
             ..now
         };
         has_changed
@@ -145,6 +196,7 @@ pub fn build_scene(
     let mut icons = Vec::new();
 
     let clock_style = widgets.clock.style();
+    let clock_content = live.content(&live.time, &clock_style);
     // Validated to be on screen, as is the input field.
     let middle = Spot {
         x: width / 2.0,
@@ -157,7 +209,10 @@ pub fn build_scene(
             clock_style.anchor,
             clock_style.offset,
             clock_style.scale,
-            clock_style.size * clock_style.scale * unit,
+            clock_style.size
+                * clock_content.height(clock_style.line_height)
+                * clock_style.scale
+                * unit,
         )
         .unwrap_or(middle);
 
@@ -180,8 +235,10 @@ pub fn build_scene(
             .on_screen(screen, offset, scale, height * scale * unit)
             .unwrap_or(middle),
     };
-    let place =
-        |style: &TextStyle| place_sized(style.anchor, style.offset, style.scale, style.size);
+    let place = |style: &TextStyle, content: &Content| {
+        let height = style.size * content.height(style.line_height);
+        place_sized(style.anchor, style.offset, style.scale, height)
+    };
     let motion = |enter: &Enter| {
         let animation = &config.animation;
         if animation.speed <= 0.0 {
@@ -202,7 +259,8 @@ pub fn build_scene(
             scale,
         }
     };
-    let mut text = |text: String, style: &TextStyle, mut spot: Spot, color: Color| {
+    let mut text = |content: Content, style: &TextStyle, mut spot: Spot, color: Color| {
+        let Content { text, is_figlet } = content;
         if style.visible && !text.is_empty() {
             let motion = style.enter.map_or(Motion::REST, motion);
             if !style.glass {
@@ -216,7 +274,11 @@ pub fn build_scene(
                 x: spot.x,
                 y: spot.y,
                 size: style.size * spot.scale * unit,
-                family: widgets.font(style.font).to_owned(),
+                family: if is_figlet && style.font.is_empty() {
+                    "monospace".to_owned()
+                } else {
+                    widgets.font(style.font).to_owned()
+                },
                 axes: widgets.axes(style.axes),
                 weight: style.weight,
                 max_width: None,
@@ -226,6 +288,12 @@ pub fn build_scene(
                     color.fade(opacity)
                 },
                 align: spot.align,
+                layout: TextLayout {
+                    line_height: style.line_height,
+                    letter_spacing: style.letter_spacing,
+                    lines: style.text_align.resolve(spot.align),
+                    is_grid: is_figlet,
+                },
             };
             if style.glass {
                 glass.push(GlassText {
@@ -247,19 +315,25 @@ pub fn build_scene(
     };
 
     let color = clock_style.color.resolve(colors);
-    text(live.time.clone(), &clock_style, clock_spot, color);
+    text(clock_content, &clock_style, clock_spot, color);
     let style = widgets.date.style();
     let color = style.color.resolve(colors);
-    text(live.date.clone(), &style, place(&style), color);
+    let content = live.content(&live.date, &style);
+    let spot = place(&style, &content);
+    text(content, &style, spot, color);
     for (name, label) in &widgets.labels {
         let style = label.style();
-        let content = live.labels.get(name).cloned().unwrap_or_default();
-        text(content, &style, place(&style), style.color.resolve(colors));
+        let label = live.labels.get(name).map_or("", String::as_str);
+        let content = live.content(label, &style);
+        let spot = place(&style, &content);
+        text(content, &style, spot, style.color.resolve(colors));
     }
     if let Some(name) = state.username() {
         let style = widgets.username.style();
         let color = style.color.resolve(colors);
-        text(name.to_owned(), &style, place(&style), color);
+        let content = live.content(name, &style);
+        let spot = place(&style, &content);
+        text(content, &style, spot, color);
     }
 
     let presence = if input.hide_when_empty {
@@ -317,13 +391,19 @@ pub fn build_scene(
             .resolve(colors)
             .mix(input.active_color.resolve(colors), state.typing_energy())
     };
+    let fill = input.fill.resolve(colors);
+    let fill = if is_error {
+        fill.under(input.error_fill.resolve(colors))
+    } else {
+        fill
+    };
     rects.push(RectShape {
         x: field.x - field_width / 2.0,
         y: field.y - field_height / 2.0,
         width: field_width,
         height: field_height,
         radius: input.radius * field_unit,
-        fill: input.fill.resolve(colors).fade(field_opacity),
+        fill: fill.fade(field_opacity),
         border_width: input.border_width * field_unit,
         border: border.fade(field_opacity),
     });
@@ -338,6 +418,10 @@ pub fn build_scene(
         axes: &input.axes,
         size: input.size,
         weight: input.weight,
+        line_height: 1.2,
+        letter_spacing: 0.0,
+        text_align: LineAlign::Auto,
+        figlet: "",
         color,
         shadow_color: ColorRef::TRANSPARENT,
         shadow_offset: [0.0; 2],
@@ -350,9 +434,14 @@ pub fn build_scene(
             // Keep the end in view, where the typing happens.
             let visible = (input.width / (input.size * CHAR_WIDTH)) as usize;
             let skip = typed.chars().count().saturating_sub(visible);
-            let tail = typed.chars().skip(skip).collect();
+            let tail: String = typed.chars().skip(skip).collect();
             let style = field_style(input.text_color);
-            text(tail, &style, field, input.text_color.resolve(colors));
+            text(
+                live.content(&tail, &style),
+                &style,
+                field,
+                input.text_color.resolve(colors),
+            );
         }
         None if state.input_len() > 0 => {
             let room = input.width - input.height.max(2.0 * input.dot_size);
@@ -390,27 +479,36 @@ pub fn build_scene(
             let color = input.placeholder_color;
             let style = field_style(color);
             let color = color.resolve(colors).fade(text_presence);
-            text(state.placeholder(), &style, field, color);
+            text(
+                live.content(&state.placeholder(), &style),
+                &style,
+                field,
+                color,
+            );
         }
     }
 
     let style = widgets.message.style();
-    let mut spot = place(&style);
-    if let Some(message) = state.message() {
+    let message = state.message().map_or("", |m| m.text.as_str());
+    let content = live.content(message, &style);
+    let mut spot = place(&style, &content);
+    if state.message().is_some() {
         let color = if is_error {
             widgets.message.error_color
         } else {
             style.color
         };
-        text(message.text.clone(), &style, spot, color.resolve(colors));
+        let height = content.height(style.line_height);
+        text(content, &style, spot, color.resolve(colors));
         // Away from the edge the widget is anchored to.
         let is_at_bottom = matches!(style.anchor.on_screen(), Some((_, 1.0)));
-        let line = style.size * style.scale * 1.65 * unit;
+        let line = style.size * style.scale * (height + 0.65) * unit;
         spot.y += if is_at_bottom { -line } else { line };
     }
     if state.caps_lock() {
         let color = widgets.message.caps_lock_color.resolve(colors);
-        text("Caps Lock is on".into(), &style, spot, color);
+        let content = live.content("Caps Lock is on", &style);
+        text(content, &style, spot, color);
     }
 
     if let Some((mut highlight, mut gear)) = menu.draw_gear(config, (width, height)) {
@@ -450,6 +548,30 @@ pub fn build_scene(
             }
         })
         .collect();
+    let shapes = widgets
+        .shapes
+        .values()
+        .filter(|shape| shape.visible)
+        .map(|shape| {
+            let spot = place_sized(shape.anchor, shape.offset, shape.scale, shape.height);
+            let motion = motion(&shape.enter);
+            let full = shape.scale * unit;
+            let middle = spot.align.left(spot.x, shape.width * full) + shape.width * full / 2.0;
+            let unit = full * motion.scale;
+            let (width, height) = (shape.width * unit, shape.height * unit);
+            let opacity = shape.opacity * widgets.opacity * motion.opacity;
+            RectShape {
+                x: middle + motion.offset[0] - width / 2.0,
+                y: spot.y + motion.offset[1] - height / 2.0,
+                width,
+                height,
+                radius: shape.radius * unit,
+                fill: shape.fill.resolve(colors).fade(opacity),
+                border_width: shape.border_width * unit,
+                border: shape.border_color.resolve(colors).fade(opacity),
+            }
+        })
+        .collect();
     let motion = motion(&widgets.music.enter);
     if let Some(card) = live.music.draw(widgets, colors, (width, height), motion) {
         rects.extend(card.rects);
@@ -464,6 +586,7 @@ pub fn build_scene(
     Scene {
         background: colors.background,
         backdrop,
+        shapes,
         glass,
         rects,
         images,
@@ -600,6 +723,65 @@ mod tests {
             assert!(icon(IconKind::Gear).x > 1800.0);
             assert!((960.0..1200.0).contains(&icon(IconKind::Play).x));
         }
+    }
+
+    #[test]
+    fn figlet_texts_are_big_and_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.flf");
+        let letters: String = (' '..='~').map(|_| "█@\n█@\n█@@\n").collect();
+        std::fs::write(&path, format!("flf2a$ 3 3 9 0 0\n{letters}")).unwrap();
+        let path = path.display();
+        let text = format!(
+            "animation.speed = 0\n[widgets.clock]\nanchor = \"top\"\noffset = [0, 0]\nsize = 10\n\
+             line_height = 2\nfiglet = \"{path}\"\n[widgets.date]\nfiglet = \"no such font\""
+        );
+        let config = Config::parse(&text, None).unwrap();
+        let mut live = LiveTexts {
+            time: "12".into(),
+            date: "today".into(),
+            ..LiveTexts::default()
+        };
+        assert_eq!(live.load_figlets(&config.widgets, None).len(), 1);
+        let state = state_with_input(PromptKind::Secret, "");
+        let menu = Menu::new(Vec::new());
+        let inputs = BackdropInputs::default();
+        let scene = build_scene(&state, (&menu, true), &config, &live, inputs, 1920, 1080);
+        let clock = find(&scene, "██\n██\n██");
+        assert!(clock.layout.is_grid && clock.family == "monospace");
+        // Three rows of 20 pixels, from the top edge.
+        assert_eq!((clock.x, clock.y), (960.0, 30.0));
+        let date = find(&scene, "today");
+        assert!(!date.layout.is_grid && date.family == "sans-serif");
+        live.refresh(&config.widgets, &BTreeMap::new());
+        assert_eq!(live.figlets.len(), 1);
+    }
+
+    #[test]
+    fn shapes_follow_their_anchor() {
+        let config = "[widgets.clock]\nanchor = \"top-left\"\noffset = [500, 400]\nscale = 2\n\
+                      [widgets.shapes.a]\nanchor = \"bottom-right\"\noffset = [-10, -20]\nwidth = 100\n\
+                      height = 50\n[widgets.shapes.b]\nanchor = \"clock\"\noffset = [10, 0]\n\
+                      [widgets.shapes.c]\nvisible = false";
+        let state = state_with_input(PromptKind::Secret, "");
+        let shapes = scene_with(&state, config, 1920, 1080).shapes;
+        assert_eq!(shapes.len(), 2);
+        assert_eq!((shapes[0].x, shapes[0].y), (1810.0, 1010.0));
+        assert_eq!(shapes[1].x, 520.0);
+    }
+
+    #[test]
+    fn a_wrong_password_can_fill_the_field() {
+        let mut state = state_with_input(PromptKind::Secret, "abc");
+        let config = "[widgets.input]\nfill = \"#ffffff\"\nerror_fill = \"#ff000080\"";
+        let fill = |state: &UiState| scene_with(state, config, 1920, 1080).rects[0].fill;
+        assert_eq!(fill(&state), Color::rgb8(255, 255, 255));
+        state.on_key(Key::Enter);
+        state.apply(AuthStep::Denied {
+            message: "No".into(),
+        });
+        let red = fill(&state);
+        assert!(red.r > 0.99 && (red.g - 0.5).abs() < 0.01 && red.a == 1.0);
     }
 
     #[test]

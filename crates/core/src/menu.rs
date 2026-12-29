@@ -3,7 +3,7 @@
 use crate::{
     config::{Config, PowerAction},
     layout::unit,
-    scene::{Color, Icon, IconKind, Overlay, RectShape, TextAlign, TextRun},
+    scene::{Color, Icon, IconKind, Overlay, RectShape, TextAlign, TextLayout, TextRun},
     spring::Spring,
     widgets::Corner,
 };
@@ -517,6 +517,7 @@ impl Menu {
             max_width: None,
             color: color.fade(content_opacity),
             align,
+            layout: TextLayout::default(),
         };
         let inset = 12.0 * unit;
         for visible in &geometry.sections {

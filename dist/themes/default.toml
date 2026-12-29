@@ -57,6 +57,12 @@ leave = 0
 #           `fc-query FILE | grep variable` tells whether it is variable
 # size      Font size
 # weight    100 (thin) to 900 (black); 400 is regular, 700 bold. The nearest one the font has is used
+# line_height     Distance between two lines, as a multiple of `size`
+# letter_spacing  Added between two characters, as a multiple of `size`; may be negative
+# text_align      The side that several lines share: "left", "center", "right", or "auto" for that of
+#                 the anchor
+# figlet    Makes big letters of small characters: the name of an installed figlet font, or the path of
+#           its .flf file. `font` and `size` are then those of the small characters
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
 # shadow_*  A shadow below the text: its colour, its offset as [right, down], and how far it spreads
 # glass     true fills the text with the blurred background; the opacity of `color` is then how much of
@@ -89,6 +95,10 @@ font = ""
 axes = {}
 size = 128
 weight = 600
+line_height = 1.2
+letter_spacing = 0
+text_align = "auto"
+figlet = ""
 color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
@@ -109,6 +119,10 @@ font = ""
 axes = {}
 size = 26
 weight = 400
+line_height = 1.2
+letter_spacing = 0
+text_align = "auto"
+figlet = ""
 color = "muted"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
@@ -128,6 +142,10 @@ font = ""
 axes = {}
 size = 22
 weight = 500
+line_height = 1.2
+letter_spacing = 0
+text_align = "auto"
+figlet = ""
 color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
@@ -147,6 +165,10 @@ font = ""
 axes = {}
 size = 18
 weight = 400
+line_height = 1.2
+letter_spacing = 0
+text_align = "auto"
+figlet = ""
 color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
@@ -177,6 +199,8 @@ border_color = "muted/35"
 # The border while typing, and after a wrong password
 active_color = "accent"
 error_color = "error"
+# Covers `fill` after a wrong password; transparent for no change
+error_fill = "#00000000"
 font = ""
 axes = {}
 size = 20
@@ -247,13 +271,26 @@ enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "sm
 
 # More texts, as many as you like, each with a name of its own. They have the same options as the date,
 # and can be anchored to "clock" or "input" too. Instead of a `format` they can show the output of a
-# `command`, run every `interval` seconds (0: once). It starts with every lock and in the preview.
+# `command`, run every `interval` seconds (0: once), and
+# with `multiline = true` keep its lines and spaces. It starts with every lock and in the preview.
 #
 # [widgets.labels.uptime]
 # anchor = "bottom"
 # offset = [0, -40]
 # command = ["uptime", "--pretty"]
 # interval = 60
+
+# Rectangles behind everything else, as many as you like, each with a name of its own.
+#
+# [widgets.shapes.plate]
+# anchor = "center"
+# offset = [0, 0]
+# width = 700
+# height = 220
+# radius = 20
+# fill = "field/60"
+# border_width = 2
+# border_color = "text"
 
 # Pictures, as many as you like, each with a name of its own: a file, or the one whose path a `command`
 # prints, run every `interval` seconds (0: once).

@@ -1,16 +1,20 @@
 use glyphon::{
     Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap,
     cosmic_text::{
-        Ellipsize, EllipsizeHeightLimit,
+        Align, Ellipsize, EllipsizeHeightLimit,
         skrifa::{FontRef, MetadataProvider, Tag},
     },
     fontdb::{Database, FaceInfo},
 };
-use mlock_core::{TextRun, axes::Axes};
+use mlock_core::{
+    TextRun,
+    axes::Axes,
+    scene::{TextAlign, TextLayout},
+};
 
-use crate::variable;
+use crate::{blocks::Blocks, variable};
 
-/// Cache key for a shaped single-line text buffer.
+/// Cache key for a shaped text buffer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextKey {
     pub text: String,
@@ -19,6 +23,10 @@ pub(crate) struct TextKey {
     pub axes: Axes,
     pub weight: u16,
     pub max_width_bits: Option<u32>,
+    pub line_height_bits: u32,
+    pub letter_spacing_bits: u32,
+    pub lines: TextAlign,
+    pub is_grid: bool,
 }
 
 impl TextKey {
@@ -30,21 +38,35 @@ impl TextKey {
             axes: run.axes.clone(),
             weight: run.weight,
             max_width_bits: run.max_width.map(f32::to_bits),
+            line_height_bits: run.layout.line_height.to_bits(),
+            letter_spacing_bits: run.layout.letter_spacing.to_bits(),
+            lines: run.layout.lines,
+            is_grid: run.layout.is_grid,
         }
     }
 }
 
 pub(crate) struct CachedText {
     pub buffer: Buffer,
-    /// Width of the shaped line in pixels.
+    /// Width of the longest line in pixels.
     pub width: f32,
+    /// Of all lines.
+    pub height: f32,
+    /// The characters that are not in `buffer`.
+    pub blocks: Option<Blocks>,
     /// Frame counter of the last render call that used this entry.
     pub last_used: u64,
 }
 
 impl CachedText {
     pub(crate) fn shape(font_system: &mut FontSystem, run: &TextRun) -> Self {
-        let line_height = run.size * 1.2;
+        let TextLayout {
+            line_height,
+            letter_spacing,
+            lines,
+            is_grid,
+        } = run.layout;
+        let line_height = run.size * line_height;
         let mut buffer = Buffer::new(font_system, Metrics::new(run.size, line_height));
         buffer.set_wrap(Wrap::None);
         buffer.set_size(run.max_width, None);
@@ -61,22 +83,57 @@ impl CachedText {
         let attrs = Attrs::new()
             .family(Family::Name(&family))
             .weight(Weight(weight));
-        buffer.set_text(&run.text, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(font_system, false);
-
-        let width = buffer
-            .layout_runs()
-            .next()
-            .map(|run| run.line_w)
-            .filter(|width| width.is_finite())
-            .unwrap_or(0.0);
+        let attrs = if letter_spacing == 0.0 {
+            attrs
+        } else {
+            attrs.letter_spacing(letter_spacing)
+        };
+        let mut shape = |text: &str, align| {
+            buffer.set_text(text, &attrs, Shaping::Advanced, align);
+            buffer.shape_until_scroll(font_system, false);
+            longest_line(&buffer)
+        };
+        let count = run.text.lines().count().max(1);
+        let mut blocks = None;
+        let width = if is_grid {
+            let cell = shape("M", None);
+            let (rest, found) = Blocks::split(&run.text, [cell, line_height]);
+            shape(&rest, None);
+            blocks = Some(found);
+            let columns = run.text.lines().map(|line| line.chars().count()).max();
+            columns.unwrap_or(0) as f32 * cell
+        } else {
+            let width = shape(&run.text, None);
+            if count > 1 && lines != TextAlign::Left {
+                // Lines are aligned within the width of the buffer.
+                buffer.set_size(Some(width), None);
+                let align = if lines == TextAlign::Center {
+                    Align::Center
+                } else {
+                    Align::Right
+                };
+                buffer.set_text(&run.text, &attrs, Shaping::Advanced, Some(align));
+                buffer.shape_until_scroll(font_system, false);
+            }
+            width
+        };
 
         Self {
             buffer,
             width,
+            height: count as f32 * line_height,
+            blocks,
             last_used: 0,
         }
     }
+}
+
+fn longest_line(buffer: &Buffer) -> f32 {
+    buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .filter(|width| width.is_finite())
+        .fold(0.0, f32::max)
 }
 
 /// The first installed family of the comma-separated `names`, ignoring case, spaces, hyphens,

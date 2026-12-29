@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::Deserialize;
 
-use crate::{axes::Axes, clock, colors::ColorRef, motion::Enter};
+use crate::{axes::Axes, clock, colors::ColorRef, motion::Enter, scene::TextAlign};
 
 /// Where a widget is placed. Its own matching point is put there: `top-left` aligns the top left
 /// corner of the widget with that of the screen.
@@ -57,6 +57,29 @@ pub enum Corner {
 }
 
 /// How the dots react to a keystroke.
+/// Which side the lines of a text share.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineAlign {
+    /// The side that the text is anchored by.
+    #[default]
+    Auto,
+    Left,
+    Center,
+    Right,
+}
+
+impl LineAlign {
+    pub fn resolve(self, anchored: TextAlign) -> TextAlign {
+        match self {
+            Self::Auto => anchored,
+            Self::Left => TextAlign::Left,
+            Self::Center => TextAlign::Center,
+            Self::Right => TextAlign::Right,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TypingIndicator {
@@ -105,6 +128,10 @@ pub struct TextStyle<'a> {
     pub axes: &'a Axes,
     pub size: f32,
     pub weight: u16,
+    pub line_height: f32,
+    pub letter_spacing: f32,
+    pub text_align: LineAlign,
+    pub figlet: &'a str,
     pub color: ColorRef,
     pub shadow_color: ColorRef,
     pub shadow_offset: [f32; 2],
@@ -137,6 +164,13 @@ macro_rules! text_widget {
                 axes: Axes = Axes::default(),
                 size: f32 = $size,
                 weight: u16 = $weight,
+                /// Between two lines, as a multiple of `size`.
+                line_height: f32 = 1.2,
+                /// Added between two characters, as a multiple of `size`.
+                letter_spacing: f32 = 0.0,
+                text_align: LineAlign = LineAlign::default(),
+                /// Name or path of a figlet font that makes big letters of small ones; empty for none.
+                figlet: String = String::new(),
                 color: ColorRef = color($color),
                 /// Transparent for none.
                 shadow_color: ColorRef = ColorRef::TRANSPARENT,
@@ -163,6 +197,10 @@ macro_rules! text_widget {
                     axes: &self.axes,
                     size: self.size,
                     weight: self.weight,
+                    line_height: self.line_height,
+                    letter_spacing: self.letter_spacing,
+                    text_align: self.text_align,
+                    figlet: &self.figlet,
                     color: self.color,
                     shadow_color: self.shadow_color,
                     shadow_offset: self.shadow_offset,
@@ -219,6 +257,8 @@ text_widget! {
         format: String = String::new(),
         /// Program and arguments, without a shell.
         command: Vec<String> = Vec::new(),
+        /// Keeps the lines and spaces of the output.
+        multiline: bool = false,
         /// Seconds between two runs of the command; 0 runs it once.
         interval: u32 = 0,
     }
@@ -248,6 +288,8 @@ config! {
         active_color: ColorRef = color("accent"),
         /// After a wrong password.
         error_color: ColorRef = color("error"),
+        /// Covers `fill` after a wrong password; transparent for no change.
+        error_fill: ColorRef = ColorRef::TRANSPARENT,
         /// Empty for `widgets.font`.
         font: String = String::new(),
         axes: Axes = Axes::default(),
@@ -285,6 +327,27 @@ config! {
         height: f32 = 100.0,
         /// Half the size makes a circle.
         radius: f32 = 0.0,
+        border_width: f32 = 0.0,
+        border_color: ColorRef = color("muted/35"),
+        enter: Enter = Enter::default(),
+    }
+}
+
+config! {
+    /// A rectangle behind the other widgets.
+    Shape {
+        visible: bool = true,
+        monitors: Vec<String> = Vec::new(),
+        anchor: Anchor = Anchor::Center,
+        /// Right and down from the anchor.
+        offset: [f32; 2] = [0.0, 0.0],
+        scale: f32 = 1.0,
+        opacity: f32 = 1.0,
+        width: f32 = 400.0,
+        height: f32 = 200.0,
+        /// Half the size makes a circle.
+        radius: f32 = 0.0,
+        fill: ColorRef = color("field"),
         border_width: f32 = 0.0,
         border_color: ColorRef = color("muted/35"),
         enter: Enter = Enter::default(),
@@ -373,6 +436,8 @@ config! {
         labels: BTreeMap<String, Label> = BTreeMap::new(),
         /// Pictures by a name of their own.
         images: BTreeMap<String, Image> = BTreeMap::new(),
+        /// Rectangles by a name of their own.
+        shapes: BTreeMap<String, Shape> = BTreeMap::new(),
         music: Music = Music::default(),
     }
 }
@@ -409,6 +474,9 @@ impl Widgets {
         for image in widgets.images.values_mut() {
             image.visible &= shows(&image.monitors);
         }
+        for shape in widgets.shapes.values_mut() {
+            shape.visible &= shows(&shape.monitors);
+        }
         // It has no `visible`, because it has to be somewhere.
         if !shows(&self.input.monitors) {
             widgets.input.opacity = 0.0;
@@ -436,6 +504,31 @@ impl Widgets {
             .collect()
     }
 
+    /// The figlet fonts in use, which may repeat.
+    pub(crate) fn figlets(&self) -> impl Iterator<Item = &str> {
+        [
+            &self.clock.figlet,
+            &self.date.figlet,
+            &self.username.figlet,
+            &self.message.figlet,
+        ]
+        .into_iter()
+        .chain(self.labels.values().map(|label| &label.figlet))
+        .map(String::as_str)
+        .filter(|font| !font.is_empty())
+    }
+
+    pub(crate) fn figlets_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        [
+            &mut self.clock.figlet,
+            &mut self.date.figlet,
+            &mut self.username.figlet,
+            &mut self.message.figlet,
+        ]
+        .into_iter()
+        .chain(self.labels.values_mut().map(|label| &mut label.figlet))
+    }
+
     fn enters(&self) -> impl Iterator<Item = (String, &Enter)> {
         let widgets = [
             ("clock", &self.clock.enter),
@@ -454,11 +547,16 @@ impl Widgets {
             .images
             .iter()
             .map(|(name, image)| (format!("images.{name}"), &image.enter));
+        let shapes = self
+            .shapes
+            .iter()
+            .map(|(name, shape)| (format!("shapes.{name}"), &shape.enter));
         widgets
             .into_iter()
             .map(|(name, enter)| (name.to_owned(), enter))
             .chain(labels)
             .chain(images)
+            .chain(shapes)
     }
 
     /// Milliseconds until every widget is at rest, at normal speed.
@@ -510,6 +608,13 @@ impl Widgets {
                 ));
             }
         }
+        for font in self.figlets() {
+            if font.contains('/') && !font.starts_with('/') {
+                return Err(format!(
+                    "widgets: the figlet font `{font}` must be a name or an absolute path"
+                ));
+            }
+        }
         for (name, anchor) in [
             ("clock", self.clock.anchor),
             ("input", self.input.anchor),
@@ -544,6 +649,13 @@ impl Widgets {
                 (format!("{name}.opacity"), text.opacity, 0.0, 1.0),
                 (format!("{name}.size"), text.size, 1.0, 600.0),
                 (format!("{name}.weight"), text.weight.into(), 100.0, 900.0),
+                (format!("{name}.line_height"), text.line_height, 0.1, 10.0),
+                (
+                    format!("{name}.letter_spacing"),
+                    text.letter_spacing,
+                    -0.5,
+                    5.0,
+                ),
                 (format!("{name}.shadow_blur"), text.shadow_blur, 0.0, 200.0),
                 (shadow_offset.clone(), text.shadow_offset[0], -1e3, 1e3),
                 (shadow_offset, text.shadow_offset[1], -1e3, 1e3),
@@ -593,6 +705,21 @@ impl Widgets {
                     ("border_width", image.border_width, 0.0, 50.0),
                 ]
                 .map(|(key, value, min, max)| (format!("images.{name}.{key}"), value, min, max)),
+            );
+        }
+        for (name, shape) in &self.shapes {
+            limits.extend(
+                [
+                    ("offset", shape.offset[0], -1e4, 1e4),
+                    ("offset", shape.offset[1], -1e4, 1e4),
+                    ("scale", shape.scale, 0.1, 10.0),
+                    ("opacity", shape.opacity, 0.0, 1.0),
+                    ("width", shape.width, 1.0, 1e4),
+                    ("height", shape.height, 1.0, 1e4),
+                    ("radius", shape.radius, 0.0, 5000.0),
+                    ("border_width", shape.border_width, 0.0, 50.0),
+                ]
+                .map(|(key, value, min, max)| (format!("shapes.{name}.{key}"), value, min, max)),
             );
         }
         for (name, enter) in self.enters() {

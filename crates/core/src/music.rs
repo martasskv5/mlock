@@ -6,7 +6,7 @@ use crate::{
     config::Config,
     layout::{Placer, unit},
     motion::Motion,
-    scene::{Color, ImageShape, RectShape, TextAlign, TextRun},
+    scene::{Color, ImageShape, RectShape, TextAlign, TextLayout, TextRun},
     spring::Spring,
     widgets::Widgets,
 };
@@ -171,6 +171,7 @@ impl Music {
                     weight,
                     color,
                     align,
+                    layout: TextLayout::default(),
                 });
             }
         };

@@ -10,7 +10,7 @@ For a walk through the most useful options, see [Making a theme](themes.md).
 - [`[widgets]`](#widgets): [common options](#common-options), [clock](#widgetsclock-and-widgetsdate),
   [date](#widgetsclock-and-widgetsdate), [username](#widgetsusername), [message](#widgetsmessage),
   [input](#widgetsinput), [settings](#widgetssettings), [labels](#widgetslabelsname),
-  [images](#widgetsimagesname), [music](#widgetsmusic)
+  [images](#widgetsimagesname), [shapes](#widgetsshapesname), [music](#widgetsmusic)
 - [Fonts](#fonts)
 - [When something is wrong](#when-something-is-wrong)
 
@@ -23,6 +23,7 @@ For a walk through the most useful options, see [Making a theme](themes.md).
 | [themes/default.toml](../dist/themes/default.toml) | The default theme, with every option |
 | [themes/pixie.toml](../dist/themes/pixie.toml) | A stacked clock, after a hyprlock theme |
 | [themes/glass.toml](../dist/themes/glass.toml) | A clock of frosted glass that grows out of the password field |
+| [themes/latch.toml](../dist/themes/latch.toml) | Big block letters on a light plate, after a hyprlock theme |
 
 They are in `/etc/mlock` for the greeter and the lockscreen, and in `~/.config/mlock` (or
 `$XDG_CONFIG_HOME/mlock`) for the lockscreen alone. Every file and every option may be missing. With
@@ -181,6 +182,10 @@ The clock, the date, the username, the message and the labels all have these:
 | `axes` | Added to those of `[widgets]` |
 | `size` | Font size, 1 to 600 |
 | `weight` | 100 (thin) to 900 (black); 400 is regular and 700 bold |
+| `line_height` | `1.2`; the distance between two lines as a multiple of `size`, 0.1 to 10 |
+| `letter_spacing` | `0`; added between two characters as a multiple of `size`, -0.5 to 5 |
+| `text_align` | `"auto"`; the side that several lines share: `"left"`, `"center"` or `"right"`. `"auto"` takes that of the anchor |
+| `figlet` | A figlet font for big letters made of small characters, see [below](#figlet) |
 | `color` | A [colour](#colors) |
 | `shadow_color` | A colour; the default is transparent, for no shadow |
 | `shadow_offset` | `[right, down]` from the text |
@@ -190,6 +195,30 @@ The clock, the date, the username, the message and the labels all have these:
 
 All lengths are pixels on a 1080p monitor and scale with the height of the real one. On narrow, upright
 monitors they shrink to fit the width.
+
+In a `format`, `\n` starts a new line: `format = "%H\n%M"` is a stacked clock.
+
+#### `figlet`
+
+```toml
+[widgets.clock]
+figlet = "ANSI Shadow"
+size = 20
+```
+
+This writes the text in big letters, like the program `figlet`, which need not be installed. It takes the
+name of a font in `~/.local/share/figlet`, `/usr/share/figlet` or `/usr/share/figlet/fonts`, or the path
+of an `.flf` file. There are many at [figlet.org](http://www.figlet.org/fontdb.cgi) and in the
+[collection of xero](https://github.com/xero/figlet-fonts).
+
+- `size`, `weight` and `font` are those of the small characters. Without a `font` of its own the widget
+  uses `"monospace"`, because the characters have to be equally wide.
+- Block characters like `█` and `▀` join without gaps, whatever the `line_height`. That and
+  `letter_spacing` change the proportions.
+- Letters stand side by side in their full width, as with `figlet -W`. Characters that the font lacks are
+  left out.
+- If the font is missing, the screen says so and the text keeps its normal look.
+- The greeter cannot read fonts in your home directory.
 
 #### `monitors`
 
@@ -219,7 +248,7 @@ preview and the greeter have only one window and show everything.
 The matching point of the widget is put on that point of the screen: with `"top-right"` the text ends at
 the right edge, and grows to the left.
 
-The date, the username, the message, the labels and the images can also have the anchor `"clock"` or `"input"`. Then
+The date, the username, the message, the labels, the images and the shapes can also have the anchor `"clock"` or `"input"`. Then
 the offset counts from the middle of that widget. They follow when it is moved, their distance follows
 its `scale`, and next to a left or right aligned clock they align like it.
 
@@ -315,6 +344,7 @@ counts down while none is accepted. The limits are in `/etc/security/faillock.co
 | `border_color` | `"muted/35"` | |
 | `active_color` | `"accent"` | The border while typing |
 | `error_color` | `"error"` | The border after a wrong password |
+| `error_fill` | `"#00000000"` | Covers `fill` after a wrong password; the default is transparent, for no change |
 | `font` | `""` | Empty for the one of `[widgets]` |
 | `axes` | `{}` | Added to those of `[widgets]` |
 | `size` | `20` | Font size, 1 to 200 |
@@ -358,6 +388,7 @@ either a `format` or a `command`:
 | --- | --- | --- |
 | `format` | `""` | A time, like for the [clock](#widgetsclock-and-widgetsdate); plain text works too |
 | `command` | `[]` | A program and its arguments; its output is shown on one line |
+| `multiline` | `false` | `true` keeps the lines and spaces of the output |
 | `interval` | `0` | Seconds between two runs of the command; 0 runs it once |
 
 Defaults of the others: `anchor = "center"`, `offset = [0, 0]`, `size = 20`, `weight = 400`,
@@ -376,7 +407,7 @@ interval = 1800
   greeter's.
 - Everyone in front of the locked screen can read the output.
 - A command that fails or takes more than 15 seconds leaves the last text, and runs again after a minute
-  at most. At most 200 characters are shown.
+  at most. At most 200 characters are shown, or 60 lines of that length with `multiline`.
 
 ### `[widgets.images.NAME]`
 
@@ -404,6 +435,31 @@ radius = 60
 
 `visible`, `monitors`, `anchor`, `offset`, `scale`, `opacity` and `enter` work like those of the
 [texts](#common-options). For commands the same rules apply as for [labels](#widgetslabelsname).
+
+### `[widgets.shapes.NAME]`
+
+Rectangles, as many as you like, each under its own name. They lie behind all other widgets.
+
+```toml
+[widgets.shapes.plate]
+width = 700
+height = 220
+radius = 20
+fill = "field/60"
+border_width = 2
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `width`, `height` | `400`, `200` | 1 to 10000 |
+| `radius` | `0` | Of the corners; half the size makes a circle |
+| `fill` | `"field"` | |
+| `border_width` | `0` | 0 to 50 |
+| `border_color` | `"muted/35"` | |
+
+`visible`, `monitors`, `anchor`, `offset`, `scale`, `opacity` and `enter` work like those of the
+[texts](#common-options). To move a shape along with the clock, anchor it to `"clock"`. A text of `glass`
+shows the background behind it, not the shape.
 
 ### `[widgets.music]`
 

@@ -1,6 +1,7 @@
 //! The one Vulkan renderer shared by every mode and output.
 
 mod backdrop;
+mod blocks;
 mod glass;
 mod icons;
 mod images;
@@ -17,8 +18,8 @@ use std::sync::Arc;
 
 use glass::GlassInstance;
 use glyphon::{
-    Cache, FontSystem, Resolution, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
-    Viewport,
+    Cache, CustomGlyph, FontSystem, Resolution, SwashCache, TextArea, TextAtlas, TextBounds,
+    TextRenderer, Viewport,
 };
 use icons::{ICON_ATTRIBUTES, IconInstance};
 use images::Images;
@@ -78,6 +79,7 @@ struct TextPlacement {
     left: f32,
     top: f32,
     color: mlock_core::Color,
+    blocks: Vec<CustomGlyph>,
 }
 
 #[derive(Clone, Copy)]
@@ -906,11 +908,16 @@ impl Renderer {
                 };
                 entry.last_used = frame;
                 let left = run.align.left(run.x, entry.width);
+                let top = run.y - entry.height / 2.0;
+                let color = glyphon_color(run.color);
+                let blocks = entry.blocks.as_ref();
+                let blocks = blocks.map_or_else(Vec::new, |b| b.glyphs([left, top], color));
                 placements.push(TextPlacement {
                     key,
                     left,
-                    top: run.y - run.size * 1.2 * 0.5,
+                    top,
                     color: run.color,
+                    blocks,
                 });
             }
         }
@@ -952,7 +959,7 @@ impl Renderer {
                 scale: 1.0,
                 bounds,
                 default_color: glyphon_color(placement.color),
-                custom_glyphs: &[],
+                custom_glyphs: &placement.blocks,
             })
         });
         let renderer = match layer {
@@ -961,7 +968,7 @@ impl Renderer {
             TextLayer::Overlay(_) => &mut resources.overlay_text_renderer,
         };
         renderer
-            .prepare(
+            .prepare_with_custom(
                 device,
                 queue,
                 font_system,
@@ -969,6 +976,7 @@ impl Renderer {
                 &resources.viewport,
                 areas,
                 swash_cache,
+                blocks::rasterize,
             )
             .map_err(|error| RenderError::Text(error.to_string()))?;
         Ok(())
@@ -1002,8 +1010,9 @@ impl Renderer {
             .map(|(index, glass)| {
                 let text = &glass.text;
                 let cached = self.text_cache.get(&TextKey::new(text));
-                let width = cached.map_or(0.0, |cached| cached.width);
-                GlassInstance::new(index, glass, text.align.left(text.x, width), width)
+                let [width, height] = cached.map_or([0.0; 2], |c| [c.width, c.height]);
+                let left = text.align.left(text.x, width);
+                GlassInstance::new(index, glass, left, [width, height])
             })
             .collect();
         self.queue
@@ -1025,6 +1034,9 @@ impl Renderer {
         self.glass_cache.note_frame(!scene.glass.is_empty());
 
         self.rect_data.clear();
+        self.rect_data
+            .extend(scene.shapes.iter().map(RectInstance::from_shape));
+        let shape_count = self.rect_data.len();
         self.rect_data
             .extend(scene.rects.iter().map(RectInstance::from_shape));
         let base_rect_count = self.rect_data.len();
@@ -1173,6 +1185,7 @@ impl Renderer {
                 pass.set_pipeline(&resources.blit_pipeline);
                 pass.set_bind_group(0, Some(&glass.base_blit_bind), &[]);
                 pass.draw(0..3, 0..1);
+                draw_shapes(&mut pass, 0..shape_count, 0..0);
                 pass.set_pipeline(&resources.glass_pipeline);
                 pass.set_bind_group(0, Some(viewport_bind_group), &[]);
                 pass.set_bind_group(1, Some(&glass.quarter_a_bind), &[]);
@@ -1181,8 +1194,9 @@ impl Renderer {
                 pass.draw(0..4, 0..glass_count);
             } else {
                 backdrop.draw(&mut pass, format, scene.backdrop.image);
+                draw_shapes(&mut pass, 0..shape_count, 0..0);
             }
-            draw_shapes(&mut pass, 0..base_rect_count, 0..0);
+            draw_shapes(&mut pass, shape_count..base_rect_count, 0..0);
             pass.set_pipeline(&resources.image_pipeline);
             pass.set_vertex_buffer(0, image_buffer.slice(..));
             for (index, texture) in (0..).zip(&images) {
@@ -1295,6 +1309,8 @@ mod tests {
         BackdropInputs, Color, Icon, IconKind, Overlay, RectShape, Scene, TextAlign, TextRun,
     };
 
+    use mlock_core::scene::TextLayout;
+
     use super::*;
 
     static RENDERER: OnceLock<Mutex<Renderer>> = OnceLock::new();
@@ -1342,6 +1358,7 @@ mod tests {
         Scene {
             background,
             backdrop: Default::default(),
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             icons: Vec::new(),
@@ -1355,6 +1372,7 @@ mod tests {
         Scene {
             background,
             backdrop: Default::default(),
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             icons,
@@ -1396,6 +1414,7 @@ mod tests {
         Scene {
             background,
             backdrop: inputs,
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             icons: Vec::new(),
@@ -1536,7 +1555,56 @@ mod tests {
             weight: 400,
             color: Color::rgb8(255, 255, 255),
             align: TextAlign::Center,
+            layout: TextLayout::default(),
         }
+    }
+
+    #[test]
+    fn block_characters_join_without_gaps() {
+        let mut run = centered_run("█▀█\n███\n▄▄▄", 60.3, 50.7);
+        run.family = "monospace".into();
+        run.size = 21.3;
+        run.color = run.color.fade(0.5);
+        run.layout.is_grid = true;
+        for line_height in [0.84, 1.17, 1.5] {
+            run.layout.line_height = line_height;
+            let image = render(
+                &scene(Color::rgb8(0, 0, 0), Vec::new(), vec![run.clone()]),
+                120,
+                120,
+            );
+            let (left, top, right, bottom, _) = bright_bounds(&image, 120, 120).unwrap();
+            let cell = run.size * line_height;
+            assert!(((bottom - top + 1) as f32 - 3.0 * cell).abs() <= 1.0);
+            // The middle line is solid, without darker or lighter seams.
+            let fill = pixel(&image, 120, left, top);
+            let y = (50.7_f32).round() as u32;
+            assert!((left..=right).all(|x| pixel(&image, 120, x, y) == fill));
+            assert!(
+                (top..top + (2.0 * cell) as u32 - 1).all(|y| pixel(&image, 120, left, y) == fill)
+            );
+        }
+    }
+
+    #[test]
+    fn lines_are_stacked_around_the_middle() {
+        let render_text = |text: &str, lines| {
+            let mut run = centered_run(text, 200.0, 100.0);
+            run.layout.lines = lines;
+            let scene = scene(Color::rgb8(0, 0, 0), Vec::new(), vec![run]);
+            let image = render(&scene, 400, 200);
+            bright_bounds(&image, 400, 200).unwrap()
+        };
+        let one = render_text("HHHH", TextAlign::Center);
+        let two = render_text("HHHH\nHHHH", TextAlign::Center);
+        assert_eq!((one.0, one.2), (two.0, two.2));
+        let height = |bounds: (u32, u32, u32, u32, usize)| bounds.3 - bounds.1;
+        assert!((height(two) - height(one)).abs_diff(38) <= 1);
+        assert!((one.1 + one.3).abs_diff(two.1 + two.3) <= 2);
+        // Only the lines move, within the same width.
+        let ink = |lines| render_text("HHHHHH\nH", lines);
+        let (left, right) = (ink(TextAlign::Left), ink(TextAlign::Right));
+        assert_eq!((left.0, left.2), (right.0, right.2));
     }
 
     #[test]
@@ -1829,6 +1897,7 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(0, 0, 0),
             backdrop: BackdropInputs::default(),
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             icons: Vec::new(),
@@ -2027,6 +2096,7 @@ mod tests {
             &Scene {
                 background,
                 backdrop: Default::default(),
+                shapes: Vec::new(),
                 glass: Vec::new(),
                 images: Vec::new(),
                 rects: vec![right_half],
@@ -2082,6 +2152,7 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(0, 0, 0),
             backdrop: Default::default(),
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             rects: Vec::new(),
@@ -2105,6 +2176,7 @@ mod tests {
             let scene = Scene {
                 background,
                 backdrop: Default::default(),
+                shapes: Vec::new(),
                 glass: Vec::new(),
                 images: Vec::new(),
                 rects: vec![white],
@@ -2161,6 +2233,7 @@ mod tests {
         let scene = Scene {
             background,
             backdrop: Default::default(),
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             rects: Vec::new(),
@@ -2222,6 +2295,7 @@ mod tests {
             &Scene {
                 background,
                 backdrop: Default::default(),
+                shapes: Vec::new(),
                 glass: Vec::new(),
                 images: Vec::new(),
                 rects: Vec::new(),
@@ -2254,6 +2328,7 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(30, 60, 90),
             backdrop: Default::default(),
+            shapes: Vec::new(),
             glass: Vec::new(),
             images: Vec::new(),
             rects: vec![solid_rect(

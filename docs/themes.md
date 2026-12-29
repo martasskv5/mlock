@@ -103,6 +103,28 @@ command = ["sh", "-c", "echo $(cat /sys/class/power_supply/BAT0/capacity) %"]
 interval = 60
 ```
 
+## Big letters and plates
+
+`figlet` writes a text in big letters made of small characters, and a shape goes behind it:
+
+```toml
+[widgets.clock]
+anchor = "center"
+offset = [0, 0]
+format = "%H:%M"
+figlet = "ANSI Shadow"
+size = 20
+
+[widgets.shapes.plate]
+width = 700
+height = 220
+radius = 20
+fill = "field/60"
+```
+
+`size` is that of the small characters. See the [reference](configuration.md#figlet) for where to put the
+fonts.
+
 ## Show what is playing
 
 ```toml
@@ -197,7 +219,8 @@ desktop = true
 blur = 60
 ```
 
-[pixie.toml](../dist/themes/pixie.toml) and [glass.toml](../dist/themes/glass.toml) put these together.
+[pixie.toml](../dist/themes/pixie.toml), [glass.toml](../dist/themes/glass.toml) and
+[latch.toml](../dist/themes/latch.toml) put these together.
 
 ## Share parts between themes
 

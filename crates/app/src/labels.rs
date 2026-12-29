@@ -15,6 +15,7 @@ use smithay_client_toolkit::reexports::calloop::channel::Sender;
 pub const TIMEOUT: Duration = Duration::from_secs(15);
 pub const RETRY: Duration = Duration::from_secs(60);
 const MAX_CHARS: usize = 200;
+const MAX_LINES: usize = 60;
 
 /// Keeps running the commands of `labels`, each in a thread of its own, and sends the name of the
 /// label with every output.
@@ -24,6 +25,7 @@ pub fn spawn(labels: &BTreeMap<String, Label>, outputs: &Sender<(String, String)
             continue;
         }
         let (name, command) = (name.clone(), label.command.clone());
+        let run = if label.multiline { run_multiline } else { run };
         let interval = Duration::from_secs(label.interval.into());
         let outputs = outputs.clone();
         thread::Builder::new().name("label".into()).spawn(move || {
@@ -60,6 +62,21 @@ pub fn run(command: &[String], timeout: Duration) -> Result<String> {
         .filter(|word| !word.is_empty())
         .collect();
     Ok(words.join(" ").chars().take(MAX_CHARS).collect())
+}
+
+/// Returns the output with its lines and spaces.
+pub fn run_multiline(command: &[String], timeout: Duration) -> Result<String> {
+    let text = output(command, timeout)?.replace('\t', "    ");
+    let lines: Vec<String> = text
+        .trim_end()
+        .lines()
+        .take(MAX_LINES)
+        .map(|line| {
+            let line = line.trim_end().chars().filter(|c| !c.is_control());
+            line.take(MAX_CHARS).collect()
+        })
+        .collect();
+    Ok(lines.join("\n"))
 }
 
 /// Returns the output as it is, up to 4 KiB.
@@ -108,6 +125,12 @@ mod tests {
     fn returns_the_output_on_one_line() {
         assert_eq!(sh("printf ' a\\n b\\t'").unwrap(), "a b");
         assert_eq!(sh("true").unwrap(), "");
+    }
+
+    #[test]
+    fn can_keep_the_lines() {
+        let command = ["printf", "\n  a\tb \n\nc\r\n\n"].map(String::from);
+        assert_eq!(run_multiline(&command, TIMEOUT).unwrap(), "\n  a    b\n\nc");
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub mod capabilities;
 pub mod clock;
 pub mod colors;
 pub mod config;
+pub mod figlet;
 pub mod layout;
 pub mod menu;
 pub mod motion;

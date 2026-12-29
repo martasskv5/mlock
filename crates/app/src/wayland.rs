@@ -265,7 +265,7 @@ pub fn run(
         xdg_shell = XdgShell::bind(&globals, &qh)?;
         app.add_window(&qh, &xdg_shell);
     }
-    app.report_font_problem();
+    app.check_fonts();
     app.update_attempts();
     app.perform(first_action);
 
@@ -594,12 +594,16 @@ impl App {
         self.last_step = now;
     }
 
-    fn report_font_problem(&mut self) {
-        let fonts = self.config.widgets.fonts();
-        let problem = fonts
+    /// Also loads the figlet fonts.
+    fn check_fonts(&mut self) {
+        let widgets = &self.config.widgets;
+        let home = std::env::home_dir();
+        let figlets = self.live.load_figlets(widgets, home.as_deref());
+        let fonts = widgets
+            .fonts()
             .into_iter()
-            .find_map(|(font, axes)| self.renderer.font_problem(font, axes));
-        if let Some(problem) = problem {
+            .filter_map(|(font, axes)| self.renderer.font_problem(font, axes));
+        if let Some(problem) = figlets.into_iter().chain(fonts).next() {
             log::warn!("{problem}");
             self.state.notify(&problem);
         }

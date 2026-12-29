@@ -35,11 +35,18 @@ fn main() -> Result<()> {
     let mut outputs = BTreeMap::new();
     for (name, label) in &config.widgets.labels {
         if !label.command.is_empty() {
-            let text = labels::run(&label.command, Duration::from_secs(15))?;
+            let run = if label.multiline {
+                labels::run_multiline
+            } else {
+                labels::run
+            };
+            let text = run(&label.command, Duration::from_secs(15))?;
             outputs.insert(name.clone(), text);
         }
     }
-    let live = LiveTexts::now(&config.widgets, &outputs);
+    let mut live = LiveTexts::now(&config.widgets, &outputs);
+    let problems = live.load_figlets(&config.widgets, std::env::home_dir().as_deref());
+    ensure!(problems.is_empty(), "{problems:?}");
     let mut renderer = Renderer::new()?;
     let no_menu = Menu::new(Vec::new());
 

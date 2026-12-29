@@ -17,12 +17,16 @@ pub(crate) struct GlassInstance {
 }
 
 impl GlassInstance {
-    /// `left` and `width` are those of the shaped text.
-    pub(crate) fn new(index: usize, glass: &GlassText, left: f32, width: f32) -> Self {
+    /// `left` and the size are those of the shaped text.
+    pub(crate) fn new(
+        index: usize,
+        glass: &GlassText,
+        left: f32,
+        [width, height]: [f32; 2],
+    ) -> Self {
         let text = &glass.text;
         // Glyphs may reach a little beyond their line.
         let margin = text.size * 0.1;
-        let height = text.size * 1.2;
         let Color { r, g, b, a } = text.color;
         Self {
             rect: [

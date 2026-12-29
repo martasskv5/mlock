@@ -199,6 +199,11 @@ impl Config {
             if let Some(rest) = background.shader.strip_prefix("~/") {
                 background.shader = home.join(rest).to_string_lossy().into_owned();
             }
+            for figlet in self.widgets.figlets_mut() {
+                if let Some(rest) = figlet.strip_prefix("~/") {
+                    *figlet = home.join(rest).to_string_lossy().into_owned();
+                }
+            }
             for image in self.widgets.images.values_mut() {
                 image.path = expand_home(&image.path, Some(home));
             }
@@ -467,11 +472,11 @@ mod tests {
         };
         let shipped = count(include_str!("../../../dist/themes/default.toml"));
         for (name, options) in [
-            ("clock", 17),
-            ("date", 17),
-            ("username", 16),
-            ("message", 18),
-            ("input", 26),
+            ("clock", 21),
+            ("date", 21),
+            ("username", 20),
+            ("message", 22),
+            ("input", 27),
             ("settings", 13),
             ("music", 22),
         ] {
@@ -633,6 +638,12 @@ mod tests {
             "[widgets.images.a]\npath = \"/a.png\"\ncommand = [\"x\"]",
             "[widgets.images.a]\npath = \"/a.png\"\nheight = 0",
             "[background]\ndesktop = 1",
+            "[widgets.shapes.a]\nwidth = 0",
+            "[widgets.shapes]\nwidth = 10",
+            "[widgets.clock]\nfiglet = \"fonts/a.flf\"",
+            "[widgets.clock]\nline_height = 0",
+            "[widgets.clock]\nletter_spacing = -1",
+            "[widgets.clock]\ntext_align = \"top\"",
             "[widgets.date]\nshadow_blur = -1",
             "[widgets.labels.a]\nformat = \"%Q\"",
             "[widgets.labels.a]\nsize = 0",
