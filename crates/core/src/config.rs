@@ -386,6 +386,71 @@ mod tests {
         }
     }
 
+    const REFERENCE: &str = include_str!("../../../docs/configuration.md");
+
+    #[test]
+    fn examples_in_the_docs_are_valid() {
+        let guide = include_str!("../../../docs/themes.md");
+        let mut count = 0;
+        for text in [guide, REFERENCE] {
+            for block in text.split("```toml\n").skip(1) {
+                let example = block.split("```").next().unwrap();
+                let parsed = Config::parse(example, Some(Path::new("/home/ann")));
+                assert!(parsed.is_ok(), "{parsed:?} in:\n{example}");
+                count += 1;
+            }
+        }
+        assert!(count > 10);
+    }
+
+    #[test]
+    fn the_reference_has_every_option_with_its_default() {
+        // From a heading up to the next one of any level.
+        let section = |heading: &str| {
+            let start = REFERENCE.find(&format!("# {heading}\n")).expect(heading);
+            let text = &REFERENCE[start + 2..];
+            &text[..text.find("\n#").unwrap_or(text.len())]
+        };
+        let documents = |text: &str, key: &str| text.contains(&format!("| `{key}` |"));
+        let common = section("Common options");
+        let shipped: toml::Table = [
+            include_str!("../../../dist/config.toml"),
+            include_str!("../../../dist/themes/default.toml"),
+        ]
+        .into_iter()
+        .flat_map(|text| toml::from_str::<toml::Table>(text).unwrap())
+        .collect();
+        let sections = ["lock", "greeter", "background", "colors", "animation"];
+        for name in sections {
+            let text = section(&format!("`[{name}]`"));
+            for (key, value) in shipped[name].as_table().unwrap() {
+                let row = format!("| `{key}` | `{value}` |");
+                assert!(text.contains(&row), "{name}: {row}");
+            }
+        }
+        for (name, value) in shipped["widgets"].as_table().unwrap() {
+            let Some(options) = value.as_table().filter(|_| name != "axes") else {
+                let row = format!("| `{name}` | `{value}` |").replace("{  }", "{}");
+                assert!(section("`[widgets]`").contains(&row), "{row}");
+                continue;
+            };
+            let heading = match name.as_str() {
+                "clock" | "date" => "`[widgets.clock]` and `[widgets.date]`".to_owned(),
+                _ => format!("`[widgets.{name}]`"),
+            };
+            let text = section(&heading);
+            let is_text = !matches!(name.as_str(), "input" | "settings");
+            for (key, value) in options {
+                let known = documents(text, key) || is_text && documents(common, key);
+                assert!(known, "{name}.{key}");
+                if !is_text && !matches!(key.as_str(), "enter" | "axes") {
+                    let row = format!("| `{key}` | `{value}` |");
+                    assert!(text.contains(&row), "{name}: {row}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn shipped_files_name_every_option() {
         let count = |text: &str| {

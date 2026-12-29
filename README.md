@@ -104,75 +104,15 @@ sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && s
 
 ## Configuration
 
-| File | Contents |
-| --- | --- |
-| [config.toml](dist/config.toml) | The lockscreen and the greeter |
-| [theme.toml](dist/theme.toml) | One line that names the theme in use |
-| [themes/default.toml](dist/themes/default.toml) | A theme: background, palette, animations and widgets |
-| [themes/pixie.toml](dist/themes/pixie.toml) | Another one, after a hyprlock theme |
+- [Making a theme](docs/themes.md): a guide, with examples and how to switch themes by script
+- [Configuration reference](docs/configuration.md): every file and option
 
-They list every option with its default. The files find each other through `include`: `config.toml`
-includes `theme.toml`, which includes the theme. An including file wins over what it includes. A theme
-can include others too, for example to share a palette. A misspelled option makes the preview fail
-with the line number; the lockscreen and the greeter leave that file out, log the mistake and use the
-rest.
-
-To make a theme, copy `themes/default.toml` and keep what you change. To switch, from a script too,
-write `theme.toml` anew; the next lock uses it:
+In short: `~/.config/mlock/config.toml` includes `theme.toml`, which names one file of `themes/`. The
+greeter reads the same files in `/etc/mlock` only.
 
 ```sh
 echo 'include = ["themes/pixie.toml"]' > ~/.config/mlock/theme.toml
 ```
-
-A big clock in the top left corner with the date below it, for example:
-
-```toml
-[widgets.clock]
-anchor = "top-left"
-offset = [60, 50]
-size = 180
-weight = 200
-color = "accent/80"
-
-[widgets.date]
-offset = [8, 130]
-font = "Noto Serif"
-```
-
-`[widgets.labels.NAME]` adds more texts: times, or the output of a command such as the weather.
-
-`axes` sets the other axes of a variable font, for all widgets or for one, so there is no need for a
-frozen copy: `axes = { ROND = 100, wdth = 90 }`. The screen says if the font lacks an axis.
-
-Every widget has an `enter` animation, for example a clock that flies in from the top and a date that
-follows:
-
-```toml
-[widgets.clock]
-enter = { effect = "slide-down", distance = 420, duration = 900, curve = "overshoot" }
-
-[widgets.date]
-enter = { effect = "fade", delay = 800 }
-```
-
-- `/etc/mlock/config.toml` is for the greeter and the lockscreen.
-- `~/.config/mlock/config.toml` is for the lockscreen and overrides single keys of the other one, so
-  it may contain only what you change. If it includes a theme, that replaces the theme of `/etc`. Symlinks into a dotfiles repository
-  are fine; if you link single files instead of the directory, link the included ones too.
-
-The greeter runs as another user before you log in and cannot read your home directory, so a symlink
-from `/etc` does not work either. To give it your look, copy the files after changing them:
-
-```sh
-sudo install -Dm644 -t /etc/mlock ~/.config/mlock/{config,theme}.toml
-sudo install -Dm644 -t /etc/mlock/themes ~/.config/mlock/themes/*.toml
-```
-
-Fonts in `~/.local/share/fonts` are missing there for the same reason; install them in
-`/usr/local/share/fonts` for the greeter.
-
-A path starting with `~/` works in your lockscreen but not in the greeter, which then shows a plain
-background; put a shared wallpaper in `/etc/mlock/`.
 
 ## Settings popover
 
@@ -189,35 +129,6 @@ Typing still goes to the password field while it is open.
   Layouts appear if there is more than one and the compositor is Hyprland or niri. Only `suspend`
   is enabled by default, because these actions need no password; `reboot` and `poweroff` must be
   pressed twice.
-
-## Backgrounds
-
-Set in `[background]` of the theme; try it with `--preview`. The first of these that is set and can be loaded is
-shown:
-
-1. `image`: a PNG, JPEG or WebP. Put it where the `greeter` user can read it too, such as
-   `/etc/mlock/wallpaper.png`. `blur` softens it.
-2. `shader`: `aurora`, `waves`, `starfield`, or the absolute path of your own `.wgsl` file:
-
-  ```wgsl
-  fn background(position: vec2<f32>) -> vec3<f32> {
-      let uv = position / u.u_resolution;
-      let glow = 0.1 + 0.1 * sin(u.u_time) + 0.2 * u.u_typing_energy;
-      return vec3<f32>(uv * glow, glow);
-  }
-  ```
-
-  `position` is the pixel and the result an sRGB colour. Test your shaders in the preview: an
-  invalid one is skipped, but one that hangs the GPU hangs the lockscreen.
-
-3. `colors.background`: the plain colour.
-
-If a file sets `image` or `shader`, it replaces both of the files it overrides.
-If something cannot be loaded, the screen says so and shows the next one.
-
-`dim` fades either one towards `colors.background`. After its fade-in a wallpaper is redrawn
-only when the UI changes. A shader redraws every frame, and freezes after `pause_after` seconds without input or
-while the monitor is off.
 
 ## Source
 
