@@ -1,7 +1,7 @@
 //! Choices that outlive the process: who logged in last, and what was picked in the popover.
 
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -11,7 +11,7 @@ use mlock_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::cli::Mode;
+use crate::{absolute_var, cli::Mode};
 
 /// The greeter's user has no home directory.
 const GREETER_DIR: &str = "/var/lib/mlock";
@@ -102,17 +102,12 @@ pub fn background_key(config: &BackgroundConfig) -> String {
 }
 
 fn path(mode: Mode) -> Option<PathBuf> {
-    let absolute = |name| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let dir = if let Some(dir) = absolute("XDG_STATE_HOME") {
+    let dir = if let Some(dir) = absolute_var("XDG_STATE_HOME") {
         dir.join("mlock")
     } else if mode.capabilities() == SessionCapabilities::GREETER {
         GREETER_DIR.into()
     } else {
-        absolute("HOME")?.join(".local/state/mlock")
+        absolute_var("HOME")?.join(".local/state/mlock")
     };
     Some(dir.join("state.toml"))
 }

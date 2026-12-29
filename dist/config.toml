@@ -1,6 +1,7 @@
-# mlock configuration. Install as /etc/mlock/config.toml, readable by everyone:
-# the lockscreen (your user) and the greeter (greetd's user) share it.
-# Every key is optional; these are the defaults.
+# mlock configuration. Every key is optional; these are the defaults.
+#
+# /etc/mlock/config.toml         the greeter and the lockscreen
+# ~/.config/mlock/config.toml    the lockscreen; overrides single keys of the file above
 
 [theme]
 background = "#11111b"
@@ -41,13 +42,13 @@ icon_size = 26
 [background]
 # "color" (theme.background), "image" or "shader"
 kind = "color"
-# PNG, JPEG or WebP, readable by everyone; scaled and cropped to 1920x1080
+# PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
 image = "/etc/mlock/wallpaper.png"
 # Blur radius in pixels, 0 to 200
 blur = 0.0
 # Fade towards theme.background for legibility, 0 to 1
 dim = 0.3
-# "aurora", "waves", "starfield", or the absolute path of a .wgsl file
+# "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/
 shader = "aurora"
 # Freeze the shader after this many seconds without input; 0 never does
 pause_after = 60

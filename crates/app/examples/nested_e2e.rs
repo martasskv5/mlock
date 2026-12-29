@@ -111,7 +111,7 @@ fn main() -> Result<()> {
 fn lock(config: &Path) -> Result<()> {
     // The gear opens the popover; the third background is always a shader.
     let typist = Typist::spawn(&["ab\n", "@", "vvv\n", "!", "abc\n"])?;
-    let mut config = Config::load(config)?;
+    let mut config = Config::load(&[config], None)?;
     // A wrong key press must not suspend the machine.
     config.lock.power_actions.clear();
     mlock::run(
@@ -138,7 +138,7 @@ fn greeter(config: &Path, is_second: bool) -> Result<()> {
     })?;
     // SAFETY: the other threads do not touch the environment.
     unsafe { std::env::set_var("GREETD_SOCK", &socket) };
-    mlock::start(Mode::Greeter, config)?;
+    mlock::start(Mode::Greeter, Some(config))?;
     server.join().expect("the mock greetd panicked")?;
     println!("session started");
     typist.join().expect("the typist panicked")

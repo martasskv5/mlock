@@ -105,8 +105,21 @@ sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && s
 
 [dist/config.toml](dist/config.toml) lists every option with its default. `[theme]` sets the colours,
 the font, the clock and date formats and how the password dots react to typing. `[layout]` sets
-sizes, positions and spacing, `[settings]` the corner and margin of the gear. The lockscreen and the
-greeter read the same file.
+sizes, positions and spacing, `[settings]` the corner and margin of the gear.
+
+- `/etc/mlock/config.toml` is for the greeter and the lockscreen.
+- `~/.config/mlock/config.toml` is for the lockscreen and overrides single keys of the other file, so
+  it may contain only what you change. A symlink into a dotfiles repository is fine.
+
+The greeter runs as another user before you log in and cannot read your home directory, so a symlink
+from `/etc` does not work either. To give it your theme, copy the file after changing it:
+
+```sh
+sudo install -Dm644 ~/.config/mlock/config.toml /etc/mlock/config.toml
+```
+
+A path starting with `~/` works in your lockscreen but not in the greeter, which then shows a plain
+background; put a shared wallpaper in `/etc/mlock/`.
 
 ## Settings popover
 

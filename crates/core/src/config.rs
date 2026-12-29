@@ -259,22 +259,51 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error("invalid config: {0}")]
     Invalid(String),
+    #[error("{}: {error}", path.display())]
+    File {
+        path: PathBuf,
+        error: Box<ConfigError>,
+    },
 }
 
 impl Config {
-    /// Loads `path`; a missing file yields the defaults.
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.into()),
+    /// Loads `paths` on top of each other: a later file overrides single keys of the earlier ones.
+    /// Missing files are skipped. `~/` in the paths they contain means `home`.
+    pub fn load(paths: &[&Path], home: Option<&Path>) -> Result<Self, ConfigError> {
+        let mut merged = toml::Table::new();
+        for path in paths {
+            let in_file = |error| ConfigError::File {
+                path: path.to_path_buf(),
+                error: Box::new(error),
+            };
+            let text = match std::fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(in_file(e.into())),
+            };
+            // On its own first, because only this reports the line of a mistake.
+            Self::parse(&text, home).map_err(in_file)?;
+            merge(&mut merged, toml::from_str(&text)?);
         }
+        Self::finish(merged.try_into()?, home)
     }
 
-    pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text)?;
-        config.validate()?;
-        Ok(config)
+    pub fn parse(text: &str, home: Option<&Path>) -> Result<Self, ConfigError> {
+        Self::finish(toml::from_str(text)?, home)
+    }
+
+    fn finish(mut self, home: Option<&Path>) -> Result<Self, ConfigError> {
+        if let Some(home) = home {
+            let background = &mut self.background;
+            if let Ok(rest) = background.image.strip_prefix("~") {
+                background.image = home.join(rest);
+            }
+            if let Some(rest) = background.shader.strip_prefix("~/") {
+                background.shader = home.join(rest).to_string_lossy().into_owned();
+            }
+        }
+        self.validate()?;
+        Ok(self)
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
@@ -324,33 +353,76 @@ impl Config {
     }
 }
 
+fn merge(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(over)) => merge(base, over),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_later_file_overrides_single_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let [system, user, missing] = ["system", "user", "missing"].map(|n| dir.path().join(n));
+        std::fs::write(
+            &system,
+            "[theme]\naccent = \"#ffffff\"\nclock_format = \"%H\"\n[lock]\npower_actions = [\"reboot\"]",
+        )
+        .unwrap();
+        std::fs::write(&user, "[theme]\nclock_format = \"%M\"").unwrap();
+        let config = Config::load(&[&system, &missing, &user], None).unwrap();
+        assert_eq!(config.theme.accent, Color::rgb8(255, 255, 255));
+        assert_eq!(config.theme.clock_format, "%M");
+        assert_eq!(config.theme.text, Theme::default().text);
+        assert_eq!(config.lock.power_actions, [PowerAction::Reboot]);
+
+        std::fs::write(&user, "[theme]\nacent = \"#ffffff\"").unwrap();
+        let error = Config::load(&[&system, &user], None).unwrap_err();
+        assert!(error.to_string().starts_with(user.to_str().unwrap()));
+        assert!(error.to_string().contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn expands_the_home_directory() {
+        let text = "[background]\nkind = \"image\"\nimage = \"~/a.png\"\nshader = \"~/b.wgsl\"";
+        let config = Config::parse(text, Some(Path::new("/home/ann"))).unwrap();
+        assert_eq!(config.background.image, Path::new("/home/ann/a.png"));
+        assert_eq!(config.background.shader, "/home/ann/b.wgsl");
+        assert!(Config::parse(text, None).is_err());
+    }
+
+    #[test]
     fn missing_file_and_empty_text_use_defaults() {
         let path = Path::new("/nonexistent/mlock.toml");
-        assert_eq!(Config::load(path).unwrap(), Config::default());
-        assert_eq!(Config::parse("").unwrap(), Config::default());
+        assert_eq!(Config::load(&[path], None).unwrap(), Config::default());
+        assert_eq!(Config::parse("", None).unwrap(), Config::default());
     }
 
     #[test]
     fn shipped_example_matches_the_defaults() {
         let example = include_str!("../../../dist/config.toml");
-        assert_eq!(Config::parse(example).unwrap(), Config::default());
+        assert_eq!(Config::parse(example, None).unwrap(), Config::default());
     }
 
     #[test]
     fn partial_tables_keep_other_defaults() {
-        let config = Config::parse("[theme]\naccent = \"#ffffff\"").unwrap();
+        let config = Config::parse("[theme]\naccent = \"#ffffff\"", None).unwrap();
         assert_eq!(config.theme.accent, Color::rgb8(255, 255, 255));
         assert_eq!(config.theme.text, Theme::default().text);
     }
 
     #[test]
     fn parses_the_gear_placement() {
-        let config = Config::parse("[settings]\nposition = \"top-left\"\nmargin = 48").unwrap();
+        let config =
+            Config::parse("[settings]\nposition = \"top-left\"\nmargin = 48", None).unwrap();
         assert_eq!(config.settings.position, Corner::TopLeft);
         assert_eq!(config.settings.margin, 48.0);
     }
@@ -373,7 +445,7 @@ mod tests {
             "[background]\nkind = \"image\"\nimage = \"wall.png\"",
             "[theme]\nacent = \"#ffffff\"",
         ] {
-            assert!(Config::parse(bad).is_err(), "{bad}");
+            assert!(Config::parse(bad, None).is_err(), "{bad}");
         }
     }
 }

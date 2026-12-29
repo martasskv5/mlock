@@ -10,27 +10,47 @@ mod wayland;
 mod wiping_alloc;
 mod worker;
 
-use std::{ffi::CStr, io, mem::MaybeUninit, path::Path, ptr};
+use std::{
+    ffi::CStr,
+    io, iter,
+    mem::MaybeUninit,
+    path::{Path, PathBuf},
+    ptr,
+};
 
 use anyhow::{Context, Result, bail};
 use mlock_auth::{AuthBackend, GreetdBackend, PamBackend};
-use mlock_core::{Config, SessionCapabilities, accounts};
+use mlock_core::{Config, SessionCapabilities, accounts, config::CONFIG_PATH};
 
 use cli::Mode;
 use saved::Saved;
 
 /// Runs `mode` with its real backend.
-pub fn start(mode: Mode, config_path: &Path) -> Result<()> {
-    let config = match Config::load(config_path) {
+///
+/// Reads `config_path`, or without one the system's configuration and the user's on top of it. The
+/// greeter runs as a user of its own and gets only the former.
+pub fn start(mode: Mode, config_path: Option<&Path>) -> Result<()> {
+    let system = Path::new(CONFIG_PATH);
+    let user = (mode.capabilities() == SessionCapabilities::LOCK)
+        .then(user_config_path)
+        .flatten();
+    let paths = match config_path {
+        Some(path) => vec![path],
+        None => iter::once(system).chain(user.as_deref()).collect(),
+    };
+    let home = absolute_var("HOME");
+    let config = match Config::load(&paths, home.as_deref()) {
         Ok(config) => config,
         // A typo in the theme must not leave the session unlocked or the machine without a login.
         Err(error) if !matches!(mode, Mode::Preview(_)) => {
-            log::error!("{}: {error}; using the defaults", config_path.display());
-            Config::default()
+            log::error!("{error}; ignoring this configuration");
+            // A mistake in the user's file leaves the system's.
+            match config_path {
+                None => Config::load(&[system], home.as_deref()).unwrap_or_default(),
+                Some(_) => Config::default(),
+            }
         }
-        Err(error) => {
-            return Err(error).with_context(|| config_path.display().to_string());
-        }
+        Err(error) => return Err(error.into()),
     };
     let (backend, username): (Box<dyn AuthBackend>, _) = match mode {
         Mode::Lock => (
@@ -54,6 +74,19 @@ pub fn start(mode: Mode, config_path: &Path) -> Result<()> {
         }
     };
     run(mode, config, backend, username)
+}
+
+fn user_config_path() -> Option<PathBuf> {
+    let dir =
+        absolute_var("XDG_CONFIG_HOME").or_else(|| Some(absolute_var("HOME")?.join(".config")));
+    Some(dir?.join("mlock/config.toml"))
+}
+
+/// The value of an environment variable that holds an absolute path.
+fn absolute_var(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 /// Who most likely wants to log in: the last user, the configured one, or the first listed.

@@ -14,7 +14,7 @@ fn main() -> ExitCode {
             println!("mlock {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Run { mode, config }) => mlock::start(mode, &config),
+        Ok(Command::Run { mode, config }) => mlock::start(mode, config.as_deref()),
         Err(message) => {
             eprintln!("mlock: {message}\n\n{}", cli::HELP);
             return ExitCode::from(2);

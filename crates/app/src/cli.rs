@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mlock_core::{SessionCapabilities, config::CONFIG_PATH};
+use mlock_core::SessionCapabilities;
 
 pub const HELP: &str = "\
 Usage: mlock <MODE> [--config PATH]
@@ -11,7 +11,8 @@ Modes:
   --preview [lock|greeter]  Show the UI in a window; locks nothing, the password is `mlock`
 
 Options:
-  --config PATH             Read PATH instead of /etc/mlock/config.toml
+  --config PATH             Read only PATH instead of /etc/mlock/config.toml
+                            and, except in the greeter, ~/.config/mlock/config.toml
   -h, --help                Show this help
   -V, --version             Show the version";
 
@@ -37,19 +38,19 @@ impl Mode {
 pub enum Command {
     Help,
     Version,
-    Run { mode: Mode, config: PathBuf },
+    Run { mode: Mode, config: Option<PathBuf> },
 }
 
 pub fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut args = args.peekable();
     let mut mode = None;
-    let mut config = PathBuf::from(CONFIG_PATH);
+    let mut config = None;
     while let Some(arg) = args.next() {
         let selected = match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             "--config" => {
-                config = args.next().ok_or("--config needs a path")?.into();
+                config = Some(args.next().ok_or("--config needs a path")?.into());
                 continue;
             }
             "--lock" => Mode::Lock,
