@@ -1,5 +1,6 @@
 //! The one Vulkan renderer shared by every mode and output.
 
+mod backdrop;
 mod rects;
 pub mod shaders;
 mod text;
@@ -30,6 +31,8 @@ pub enum RenderError {
     Surface(String),
     #[error("the background shader is invalid: {0}")]
     Shader(String),
+    #[error("the backdrop is invalid: {0}")]
+    Backdrop(String),
     #[error("no fonts are installed")]
     NoFonts,
     #[error("text rendering failed: {0}")]
@@ -67,6 +70,7 @@ pub struct Renderer {
     rect_pipeline_layout: wgpu::PipelineLayout,
     viewport_buffer: wgpu::Buffer,
     viewport_bind_group: wgpu::BindGroup,
+    backdrop: backdrop::BackdropRenderer,
     formats: HashMap<wgpu::TextureFormat, FormatResources>,
     rect_buffer: wgpu::Buffer,
     rect_buffer_size: u64,
@@ -180,6 +184,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let glyphon_cache = Cache::new(&device);
+        let backdrop = backdrop::BackdropRenderer::new(&device);
 
         Ok(Self {
             instance,
@@ -190,6 +195,7 @@ impl Renderer {
             rect_pipeline_layout,
             viewport_buffer,
             viewport_bind_group,
+            backdrop,
             formats: HashMap::new(),
             rect_buffer,
             rect_buffer_size,
@@ -274,8 +280,8 @@ impl Renderer {
 
     /// Replaces the backdrop on every output. On error nothing is drawn behind the UI but
     /// `Scene::background`.
-    pub fn set_backdrop(&mut self, _backdrop: Backdrop) -> Result<(), RenderError> {
-        todo!()
+    pub fn set_backdrop(&mut self, backdrop: Backdrop) -> Result<(), RenderError> {
+        self.backdrop.set(&self.device, &self.queue, backdrop)
     }
 
     /// Reconfigures the swapchain if the size changed. Zero dimensions are treated as one.
@@ -646,6 +652,8 @@ impl Renderer {
         let frame = self.text_frame;
         self.text_frame = self.text_frame.wrapping_add(1);
         self.prepare_text(format, width, height, scene, frame)?;
+        self.backdrop
+            .prepare(&self.device, &self.queue, format, width, height, scene);
 
         let clear = clear_color(scene.background);
         {
@@ -655,6 +663,7 @@ impl Renderer {
                 formats,
                 rect_buffer,
                 viewport_bind_group,
+                backdrop,
                 ..
             } = self;
             let resources = formats
@@ -680,6 +689,7 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                backdrop.draw(&mut pass, format);
                 if instance_count > 0 {
                     pass.set_pipeline(&resources.rect_pipeline);
                     pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
@@ -745,7 +755,7 @@ fn glyphon_color(color: mlock_core::Color) -> glyphon::Color {
 mod tests {
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
-    use mlock_core::{Color, RectShape, Scene, TextAlign, TextRun};
+    use mlock_core::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun};
 
     use super::*;
 
@@ -796,6 +806,63 @@ mod tests {
             backdrop: Default::default(),
             rects,
             texts,
+        }
+    }
+
+    struct BackdropGuard(MutexGuard<'static, Renderer>);
+
+    impl BackdropGuard {
+        fn new() -> Self {
+            Self(renderer())
+        }
+    }
+
+    impl std::ops::Deref for BackdropGuard {
+        type Target = Renderer;
+
+        fn deref(&self) -> &Renderer {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for BackdropGuard {
+        fn deref_mut(&mut self) -> &mut Renderer {
+            &mut self.0
+        }
+    }
+
+    impl Drop for BackdropGuard {
+        fn drop(&mut self) {
+            let _ = self.0.set_backdrop(Backdrop::None);
+        }
+    }
+
+    fn backdrop_scene(background: Color, inputs: BackdropInputs) -> Scene {
+        Scene {
+            background,
+            backdrop: inputs,
+            rects: Vec::new(),
+            texts: Vec::new(),
+        }
+    }
+
+    fn wallpaper_from_colors(colours: impl Fn(u32, u32) -> [u8; 4]) -> wallpaper::Wallpaper {
+        let mut rgba =
+            Vec::with_capacity((wallpaper::WIDTH as usize) * (wallpaper::HEIGHT as usize) * 4);
+        for y in 0..wallpaper::HEIGHT {
+            for x in 0..wallpaper::WIDTH {
+                rgba.extend_from_slice(&colours(x, y));
+            }
+        }
+        wallpaper::Wallpaper { rgba }
+    }
+
+    fn assert_pixel_near(got: [u8; 4], expected: [u8; 4], tolerance: u8) {
+        for channel in 0..4 {
+            assert!(
+                got[channel].abs_diff(expected[channel]) <= tolerance,
+                "pixel {got:?} differs from {expected:?} by more than {tolerance}"
+            );
         }
     }
 
@@ -966,5 +1033,252 @@ mod tests {
         assert_eq!(pixel(&image, 333, 332, 72), [200, 100, 50, 255]);
         assert_eq!(pixel(&image, 333, 289, 76), [10, 20, 30, 255]);
         assert_eq!(pixel(&image, 333, 290, 76), [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn no_backdrop_keeps_plain_background() {
+        let mut renderer = BackdropGuard::new();
+        renderer
+            .set_backdrop(Backdrop::None)
+            .expect("selecting no backdrop");
+        let image = renderer
+            .render_to_image(
+                &backdrop_scene(Color::rgb8(12, 34, 56), BackdropInputs::default()),
+                64,
+                48,
+            )
+            .expect("offscreen render");
+        assert_eq!(pixel(&image, 64, 0, 0), [12, 34, 56, 255]);
+        assert_eq!(pixel(&image, 64, 63, 47), [12, 34, 56, 255]);
+    }
+
+    #[test]
+    fn image_quadrants_appear_in_the_corners() {
+        let mut renderer = BackdropGuard::new();
+        let wallpaper = wallpaper_from_colors(|x, y| {
+            match (x < wallpaper::WIDTH / 2, y < wallpaper::HEIGHT / 2) {
+                (true, true) => [255, 0, 0, 255],
+                (false, true) => [0, 255, 0, 255],
+                (true, false) => [0, 0, 255, 255],
+                (false, false) => [255, 255, 0, 255],
+            }
+        });
+        renderer
+            .set_backdrop(Backdrop::Image(wallpaper))
+            .expect("valid image");
+        let scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
+        let image = renderer
+            .render_to_image(&scene, 1920, 1080)
+            .expect("offscreen render");
+        assert_eq!(pixel(&image, 1920, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(pixel(&image, 1920, 1919, 0), [0, 255, 0, 255]);
+        assert_eq!(pixel(&image, 1920, 0, 1079), [0, 0, 255, 255]);
+        assert_eq!(pixel(&image, 1920, 1919, 1079), [255, 255, 0, 255]);
+    }
+
+    #[test]
+    fn image_is_centre_cropped_in_portrait() {
+        let mut renderer = BackdropGuard::new();
+        let third = wallpaper::WIDTH / 3;
+        let wallpaper = wallpaper_from_colors(|x, _y| {
+            if x < third {
+                [255, 0, 0, 255]
+            } else if x < third * 2 {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        renderer
+            .set_backdrop(Backdrop::Image(wallpaper))
+            .expect("valid image");
+        let scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
+        let image = renderer
+            .render_to_image(&scene, 540, 960)
+            .expect("offscreen render");
+        // Covering 540x960 from 1920x1080 shows only the centre 607.5 texture columns.
+        for (x, y) in [(0, 0), (539, 0), (0, 959), (539, 959), (270, 480)] {
+            assert_eq!(
+                pixel(&image, 540, x, y),
+                [0, 255, 0, 255],
+                "portrait pixel ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn dim_mixes_backdrop_towards_background() {
+        let mut renderer = BackdropGuard::new();
+        let shader =
+            "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0, 0.0, 0.0); }";
+        renderer
+            .set_backdrop(Backdrop::Shader(shader.into()))
+            .expect("valid shader");
+        for (dim, expected) in [
+            (0.0, [255, 0, 0, 255]),
+            (0.5, [128, 0, 128, 255]),
+            (1.0, [0, 0, 255, 255]),
+        ] {
+            let scene = backdrop_scene(
+                Color::rgb8(0, 0, 255),
+                BackdropInputs {
+                    time: 0.0,
+                    typing_energy: 0.0,
+                    dim,
+                },
+            );
+            let image = renderer
+                .render_to_image(&scene, 16, 16)
+                .expect("offscreen render");
+            assert_pixel_near(pixel(&image, 16, 8, 8), expected, 1);
+        }
+
+        let scene = backdrop_scene(
+            Color::rgb8(0, 0, 255),
+            BackdropInputs {
+                time: f32::NAN,
+                typing_energy: f32::NAN,
+                dim: f32::NAN,
+            },
+        );
+        let image = renderer
+            .render_to_image(&scene, 16, 16)
+            .expect("offscreen render");
+        assert_pixel_near(pixel(&image, 16, 8, 8), [255, 0, 0, 255], 1);
+    }
+
+    #[test]
+    fn shader_gradient_and_typing_energy() {
+        let mut renderer = BackdropGuard::new();
+        let shader = "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(position / u.u_resolution, u.u_typing_energy); }";
+        renderer
+            .set_backdrop(Backdrop::Shader(shader.into()))
+            .expect("valid shader");
+        let scene = backdrop_scene(
+            Color::rgb8(0, 0, 0),
+            BackdropInputs {
+                time: 0.0,
+                typing_energy: 0.75,
+                dim: 0.0,
+            },
+        );
+        let image = renderer
+            .render_to_image(&scene, 64, 48)
+            .expect("offscreen render");
+        assert_pixel_near(pixel(&image, 64, 16, 12), [66, 66, 191, 255], 2);
+        assert_pixel_near(pixel(&image, 64, 48, 36), [193, 194, 191, 255], 2);
+
+        for (energy, blue) in [(-1.0, 0), (2.0, 255), (f32::NAN, 0)] {
+            let scene = backdrop_scene(
+                Color::rgb8(0, 0, 0),
+                BackdropInputs {
+                    time: 0.0,
+                    typing_energy: energy,
+                    dim: 0.0,
+                },
+            );
+            let image = renderer
+                .render_to_image(&scene, 32, 24)
+                .expect("offscreen render");
+            assert_pixel_near(pixel(&image, 32, 16, 12), [131, 133, blue, 255], 2);
+        }
+    }
+
+    #[test]
+    fn shader_time_changes_output() {
+        let mut renderer = BackdropGuard::new();
+        let shader = "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(u.u_time, 0.0, 0.0); }";
+        renderer
+            .set_backdrop(Backdrop::Shader(shader.into()))
+            .expect("valid shader");
+        let mut render_time = |time: f32| {
+            let scene = backdrop_scene(
+                Color::rgb8(0, 0, 0),
+                BackdropInputs {
+                    time,
+                    typing_energy: 0.0,
+                    dim: 0.0,
+                },
+            );
+            renderer
+                .render_to_image(&scene, 16, 16)
+                .expect("offscreen render")
+        };
+        let early = render_time(0.25);
+        let late = render_time(0.75);
+        assert_pixel_near(pixel(&early, 16, 8, 8), [64, 0, 0, 255], 1);
+        assert_pixel_near(pixel(&late, 16, 8, 8), [191, 0, 0, 255], 1);
+        assert_ne!(early, late);
+    }
+
+    #[test]
+    fn invalid_shaders_are_rejected_and_leave_renderer_usable() {
+        let mut renderer = BackdropGuard::new();
+        let red =
+            "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0, 0.0, 0.0); }";
+        renderer
+            .set_backdrop(Backdrop::Shader(red.into()))
+            .expect("valid shader");
+        let plain = backdrop_scene(Color::rgb8(7, 8, 9), BackdropInputs::default());
+        let image = renderer
+            .render_to_image(&plain, 16, 16)
+            .expect("offscreen render");
+        assert_eq!(pixel(&image, 16, 8, 8), [255, 0, 0, 255]);
+
+        for source in [
+            "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0, 0.0, 0.0);",
+            "fn not_background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0); }",
+            "fn background(position: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }",
+            "fn background() -> vec3<f32> { return vec3<f32>(1.0); }",
+        ] {
+            let result = renderer.set_backdrop(Backdrop::Shader(source.into()));
+            assert!(
+                matches!(result, Err(RenderError::Shader(_))),
+                "expected shader error for: {source}"
+            );
+            let image = renderer
+                .render_to_image(&plain, 32, 24)
+                .expect("normal frame after invalid shader");
+            assert_eq!(
+                pixel(&image, 32, 16, 12),
+                [7, 8, 9, 255],
+                "invalid shader must not leave a backdrop: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn rects_draw_on_top_of_backdrop() {
+        let mut renderer = BackdropGuard::new();
+        let shader =
+            "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(1.0, 0.0, 0.0); }";
+        renderer
+            .set_backdrop(Backdrop::Shader(shader.into()))
+            .expect("valid shader");
+        let rect = solid_rect(10.0, 10.0, 20.0, 20.0, Color::rgb8(0, 255, 0));
+        let scene = Scene {
+            background: Color::rgb8(0, 0, 0),
+            backdrop: BackdropInputs::default(),
+            rects: vec![rect],
+            texts: Vec::new(),
+        };
+        let image = renderer
+            .render_to_image(&scene, 64, 48)
+            .expect("offscreen render");
+        assert_eq!(pixel(&image, 64, 2, 2), [255, 0, 0, 255]);
+        assert_eq!(pixel(&image, 64, 20, 20), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn wrong_sized_image_is_an_error() {
+        let mut renderer = BackdropGuard::new();
+        let result =
+            renderer.set_backdrop(Backdrop::Image(wallpaper::Wallpaper { rgba: vec![0; 16] }));
+        assert!(result.is_err());
+        let scene = backdrop_scene(Color::rgb8(1, 2, 3), BackdropInputs::default());
+        let image = renderer
+            .render_to_image(&scene, 16, 16)
+            .expect("normal frame after bad image");
+        assert_eq!(pixel(&image, 16, 8, 8), [1, 2, 3, 255]);
     }
 }
