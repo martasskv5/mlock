@@ -1,0 +1,18 @@
+[book]
+title = "mlock"
+description = "A Wayland lockscreen and greetd login screen in one program"
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/website"
+create-missing = false
+
+[output.html]
+theme = "website"
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["website/mlock.css"]
+site-url = "/mlock/"
+git-repository-url = "https://github.com/martasskv5/mlock"
+edit-url-template = "https://github.com/martasskv5/mlock/edit/main/{path}"

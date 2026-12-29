@@ -26,7 +26,7 @@ mlock --preview
 ```
 
 This needs a `~/.config/mlock/config.toml` that includes `theme.toml`, like
-[the one shipped](../dist/config.toml). The preview locks nothing and its password is `mlock`. It reads
+[the one shipped](https://github.com/martasskv5/mlock/blob/main/dist/config.toml). The preview locks nothing and its password is `mlock`. It reads
 the files when it starts, so close and open it again after a change. If there is a mistake, it names
 the file and the line instead of opening.
 
@@ -219,8 +219,8 @@ desktop = true
 blur = 60
 ```
 
-[pixie.toml](../dist/themes/pixie.toml), [glass.toml](../dist/themes/glass.toml) and
-[latch.toml](../dist/themes/latch.toml) put these together.
+[pixie.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/pixie.toml), [glass.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/glass.toml) and
+[latch.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/latch.toml) put these together.
 
 ## Share parts between themes
 

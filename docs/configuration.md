@@ -18,12 +18,12 @@ For a walk through the most useful options, see [Making a theme](themes.md).
 
 | File | Contents |
 | --- | --- |
-| [config.toml](../dist/config.toml) | The lockscreen and the greeter |
-| [theme.toml](../dist/theme.toml) | One line that names the theme in use |
-| [themes/default.toml](../dist/themes/default.toml) | The default theme, with every option |
-| [themes/pixie.toml](../dist/themes/pixie.toml) | A stacked clock, after a hyprlock theme |
-| [themes/glass.toml](../dist/themes/glass.toml) | A clock of frosted glass that grows out of the password field |
-| [themes/latch.toml](../dist/themes/latch.toml) | Big block letters on a light plate, after a hyprlock theme |
+| [config.toml](https://github.com/martasskv5/mlock/blob/main/dist/config.toml) | The lockscreen and the greeter |
+| [theme.toml](https://github.com/martasskv5/mlock/blob/main/dist/theme.toml) | One line that names the theme in use |
+| [themes/default.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/default.toml) | The default theme, with every option |
+| [themes/pixie.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/pixie.toml) | A stacked clock, after a hyprlock theme |
+| [themes/glass.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/glass.toml) | A clock of frosted glass that grows out of the password field |
+| [themes/latch.toml](https://github.com/martasskv5/mlock/blob/main/dist/themes/latch.toml) | Big block letters on a light plate, after a hyprlock theme |
 
 They are in `/etc/mlock` for the greeter and the lockscreen, and in `~/.config/mlock` (or
 `$XDG_CONFIG_HOME/mlock`) for the lockscreen alone. Every file and every option may be missing. With

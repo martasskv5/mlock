@@ -1,0 +1,53 @@
+/* The colours of mlock's default theme, on top of mdBook's dark "mocha"-like navy. */
+.navy {
+    --bg: #11111b;
+    --fg: #cdd6f4;
+    --sidebar-bg: #181825;
+    --sidebar-fg: #bac2de;
+    --sidebar-non-existant: #6c7086;
+    --sidebar-active: #89b4fa;
+    --sidebar-spacer: #313244;
+    --icons: #9399b2;
+    --icons-hover: #cdd6f4;
+    --links: #89b4fa;
+    --inline-code-color: #f5c2e7;
+    --theme-popup-bg: #181825;
+    --theme-popup-border: #313244;
+    --theme-hover: #313244;
+    --quote-bg: #181825;
+    --quote-border: #313244;
+    --table-border-color: #313244;
+    --table-header-bg: #1e1e2e;
+    --table-alternate-bg: #161622;
+    --searchbar-border-color: #313244;
+    --searchbar-bg: #1e1e2e;
+    --searchbar-fg: #cdd6f4;
+}
+
+.navy .hljs {
+    background: #1e1e2e;
+    color: #cdd6f4;
+}
+
+.content img {
+    border-radius: 10px;
+}
+
+/* Options and defaults stay in one piece; the description takes the rest. */
+.content table {
+    margin-inline: 0;
+    width: 100%;
+}
+
+.content td:first-child code {
+    white-space: nowrap;
+}
+
+.content th {
+    text-align: start;
+}
+
+/* Links that are code look like links too. */
+.content a:not(.header) code {
+    color: var(--links);
+}
