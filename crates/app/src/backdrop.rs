@@ -74,7 +74,7 @@ fn load(
         problem = Some("The desktop cannot be shown");
     }
     if config.has_video() {
-        match video::play(&config.video, config.blur, frames.clone()) {
+        match video::play(&config.video, config.blur, config.gpu_video, frames.clone()) {
             Ok((first, playback)) => {
                 return Loaded {
                     backdrop: Backdrop::Video(first),

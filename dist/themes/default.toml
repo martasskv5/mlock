@@ -8,6 +8,8 @@
 desktop = false
 # A video or GIF, absolute or starting with ~/. Repeats without sound. Needs ffmpeg
 video = ""
+# Decode the video on the GPU if it can; less work for the CPU, but 100 to 200 MB more memory
+gpu_video = true
 # PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
 image = ""
 # "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/

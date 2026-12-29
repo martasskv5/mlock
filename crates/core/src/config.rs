@@ -37,6 +37,8 @@ pub struct BackgroundConfig {
     pub desktop: bool,
     /// Path of a video, played by `ffmpeg`; empty for none.
     pub video: PathBuf,
+    /// Decode the video on the GPU if that can; it saves work but takes more memory.
+    pub gpu_video: bool,
     /// Path of a wallpaper; empty for none.
     pub image: PathBuf,
     /// Blur radius of the desktop, video or wallpaper in pixels at 1080p; `0` keeps it sharp.
@@ -54,6 +56,7 @@ impl Default for BackgroundConfig {
         Self {
             desktop: false,
             video: PathBuf::new(),
+            gpu_video: true,
             image: PathBuf::new(),
             blur: 0.0,
             dim: 0.3,

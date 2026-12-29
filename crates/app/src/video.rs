@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use mlock_render::{VideoFrame, wallpaper};
 use smithay_client_toolkit::reexports::calloop::channel;
 
@@ -43,21 +43,30 @@ pub struct Playback {
 pub fn play(
     path: &Path,
     blur: f32,
+    use_gpu: bool,
     frames: channel::Sender<Frame>,
 ) -> Result<(VideoFrame, Playback)> {
     // Anything else could block forever.
     ensure!(path.metadata()?.is_file(), "not a file");
-    play_output_of(ffmpeg(path, blur, probe(path)), frames)
+    let properties = probe(path);
+    let gpu = if use_gpu { Decoder::gpu() } else { None };
+    let commands = gpu
+        .into_iter()
+        .chain([Decoder::Cpu])
+        .map(|decoder| ffmpeg(path, blur, properties, decoder))
+        .collect();
+    play_output_of(commands, frames)
 }
 
+/// Runs the first command that gives pictures, and the ones after it if it stops.
 fn play_output_of(
-    command: Command,
+    commands: Vec<Command>,
     frames: channel::Sender<Frame>,
 ) -> Result<(VideoFrame, Playback)> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let mut stream = Stream::open(command)?;
-    let first = stream.read(Vec::new())?;
+    let mut commands = commands.into_iter();
+    let (mut stream, first) = open_next(&mut commands)?;
     let (buffers, empty) = mpsc::channel::<Vec<u8>>();
     for _ in 0..BUFFERS {
         buffers.send(Vec::new())?;
@@ -65,11 +74,20 @@ fn play_output_of(
     thread::Builder::new().name("video".into()).spawn(move || {
         let mut due = Instant::now();
         for buffer in empty {
-            let frame = match stream.read(buffer) {
+            let size = (stream.width, stream.height);
+            let next = stream.read(buffer).or_else(|error| {
+                // The driver may give up, for example during sleep. This starts from the beginning.
+                log::warn!("the video has stopped: {error:#}");
+                let frame;
+                (stream, frame) = open_next(&mut commands)?;
+                ensure!(size == (stream.width, stream.height), "another size");
+                Ok(frame)
+            });
+            let frame = match next {
                 Ok(frame) => frame,
                 Err(error) => {
                     // The last frame stays.
-                    log::error!("the video has stopped: {error:#}");
+                    log::error!("the video cannot go on: {error:#}");
                     return;
                 }
             };
@@ -82,6 +100,49 @@ fn play_output_of(
         }
     })?;
     Ok((first, Playback { id, buffers }))
+}
+
+/// Skips the commands that give no picture. The error is that of the last one.
+fn open_next(commands: &mut impl Iterator<Item = Command>) -> Result<(Stream, VideoFrame)> {
+    let mut problem = anyhow!("nothing left to try");
+    for command in commands {
+        let opened = Stream::open(command).and_then(|mut stream| {
+            let first = stream.read(Vec::new())?;
+            Ok((stream, first))
+        });
+        match opened {
+            Ok(opened) => return Ok(opened),
+            Err(error) => {
+                log::debug!("no picture: {error:#}");
+                problem = error;
+            }
+        }
+    }
+    Err(problem)
+}
+
+/// What decodes the video and makes it smaller.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Decoder {
+    Cpu,
+    /// NVIDIA.
+    Cuda,
+    /// AMD and Intel.
+    Vaapi,
+}
+
+impl Decoder {
+    /// The one that fits the graphics card, if any. It may still not know the format of the video.
+    fn gpu() -> Option<Self> {
+        // First, because VA-API on NVIDIA is slower than the CPU.
+        if Path::new("/dev/nvidia0").exists() {
+            Some(Self::Cuda)
+        } else if Path::new("/dev/dri/renderD128").exists() {
+            Some(Self::Vaapi)
+        } else {
+            None
+        }
+    }
 }
 
 /// What has to be known before playing a video.
@@ -125,7 +186,7 @@ fn as_input(path: &Path) -> OsString {
     input
 }
 
-fn ffmpeg(path: &Path, blur: f32, properties: Properties) -> Command {
+fn ffmpeg(path: &Path, blur: f32, properties: Properties, decoder: Decoder) -> Command {
     // By convention, where the file says nothing.
     let matrix = match properties {
         Properties {
@@ -139,7 +200,20 @@ fn ffmpeg(path: &Path, blur: f32, properties: Properties) -> Command {
     // Never larger than the video or the screen. `sar` is for pixels that are not square.
     let scale = "min(1,max(1920/(iw*sar),1080/ih))";
     let (width, height) = (wallpaper::WIDTH, wallpaper::HEIGHT);
-    let mut filter = format!(
+    // The GPU does the same first, so that the following has nothing left to scale. Fails if the video
+    // did not get to the GPU because that cannot decode it.
+    let on_gpu = |name: &str, format: &str| {
+        format!(
+            "scale_{name}=w='trunc(iw*{scale}/2)*2':h='trunc(ih*{scale}/2)*2':format={format},\
+            hwdownload,format={format},"
+        )
+    };
+    let (hwaccel, mut filter) = match decoder {
+        Decoder::Cpu => (None, String::new()),
+        Decoder::Cuda => (Some("cuda"), on_gpu("cuda", "yuv420p")),
+        Decoder::Vaapi => (Some("vaapi"), on_gpu("vaapi", "nv12")),
+    };
+    filter += &format!(
         "scale=w='trunc(iw*sar*{scale}/2)*2':h='trunc(ih*{scale}/2)*2'\
         :in_color_matrix={matrix}:out_color_matrix=bt709:out_range=tv,setsar=1,\
         crop=w='min(iw,{width})':h='min(ih,{height})'"
@@ -158,16 +232,25 @@ fn ffmpeg(path: &Path, blur: f32, properties: Properties) -> Command {
     filter += ",fps='min(source_fps,60)',format=yuv420p";
 
     // Each takes memory, and one is enough for most.
-    let threads = if properties.height > wallpaper::HEIGHT {
+    let threads = if decoder == Decoder::Cpu && properties.height > wallpaper::HEIGHT {
         "4"
     } else {
         "1"
     };
     let mut command = Command::new("ffmpeg");
     command
-        .args(["-nostdin", "-v", "error"])
+        // Failing on the GPU is nothing to report.
+        .args([
+            "-nostdin",
+            "-v",
+            if hwaccel.is_some() { "quiet" } else { "error" },
+        ])
         // A playlist must not make it open connections.
-        .args(["-protocol_whitelist", "file"])
+        .args(["-protocol_whitelist", "file"]);
+    if let Some(name) = hwaccel {
+        command.args(["-hwaccel", name, "-hwaccel_output_format", name]);
+    }
+    command
         .args(["-threads", threads, "-stream_loop", "-1", "-i"])
         .arg(as_input(path))
         .args(["-map", "0:v:0", "-filter_threads", "1", "-vf", &filter])
@@ -338,7 +421,7 @@ mod tests {
     #[test]
     fn frames_come_in_order_and_only_when_there_is_a_buffer() {
         let (sender, frames) = channel::channel();
-        let (first, playback) = play_output_of(script(COUNT), sender).unwrap();
+        let (first, playback) = play_output_of(vec![script(COUNT)], sender).unwrap();
         assert_eq!(first.planes, b"\x00aaaaa");
         playback.buffers.send(Vec::new()).unwrap();
         let all = collect(frames, Duration::from_millis(300));
@@ -349,15 +432,29 @@ mod tests {
     }
 
     #[test]
+    fn the_next_command_takes_over() {
+        let (sender, frames) = channel::channel();
+        let three = COUNT.replace(" 3 4 5 6 7", "");
+        let commands = vec![script("exit 1"), script(&three), script(COUNT)];
+        let (first, playback) = play_output_of(commands, sender).unwrap();
+        assert_eq!(first.planes[0], 0);
+        playback.buffers.send(Vec::new()).unwrap();
+        playback.buffers.send(Vec::new()).unwrap();
+        let all = collect(frames, Duration::from_millis(400));
+        let numbers: Vec<_> = all.iter().map(|(_, frame)| frame.planes[0]).collect();
+        assert_eq!(numbers, [1, 2, 0, 1]);
+    }
+
+    #[test]
     fn what_is_no_video_is_an_error() {
-        let play = |command| play_output_of(command, channel::channel().0).map(|_| ());
+        let play = |command| play_output_of(vec![command], channel::channel().0).map(|_| ());
         assert!(play(script("exit 1")).is_err());
         assert!(play(script("echo nonsense")).is_err());
         assert!(play(script("printf 'YUV4MPEG2 W2 H2 F50:1\\nFRAME\\nab'")).is_err());
         let error = play(Command::new("/nonexistent")).unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&NO_FFMPEG));
         let (sender, _frames) = channel::channel();
-        assert!(super::play(Path::new("/dev/zero"), 0.0, sender).is_err());
+        assert!(super::play(Path::new("/dev/zero"), 0.0, false, sender).is_err());
     }
 
     #[test]
@@ -366,7 +463,7 @@ mod tests {
         let pid = dir.path().join("pid");
         let text = format!("echo $$ >{}\n{COUNT}\nexec sleep 60", pid.display());
         let (sender, frames) = channel::channel();
-        let (_, playback) = play_output_of(script(&text), sender).unwrap();
+        let (_, playback) = play_output_of(vec![script(&text)], sender).unwrap();
         let pid = std::fs::read_to_string(pid).unwrap();
         let process = Path::new("/proc").join(pid.trim());
         assert!(process.exists());
@@ -393,7 +490,7 @@ mod tests {
         assert_eq!(properties.height, 1000);
         assert!(!properties.has_colour_space);
         for (blur, size) in [(0.0, (1920, 1000)), (60.0, (240, 124))] {
-            let mut stream = Stream::open(ffmpeg(&path, blur, properties)).unwrap();
+            let mut stream = Stream::open(ffmpeg(&path, blur, properties, Decoder::Cpu)).unwrap();
             assert_eq!((stream.width, stream.height), size);
             assert_eq!(stream.interval.as_micros(), 16666, "at most 60 fps");
             // More than the file has, because it repeats.
@@ -403,6 +500,30 @@ mod tests {
             let frame = stream.read(Vec::new()).unwrap();
             // This orange in the encoding that a video of this size has if it does not say.
             assert!(frame.planes[0].abs_diff(98) <= 3, "{}", frame.planes[0]);
+        }
+    }
+
+    /// Where there is a GPU that can; elsewhere this only shows that the CPU takes over.
+    #[test]
+    fn the_gpu_gives_the_same_picture_as_the_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mp4");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .args(["color=c=0xC04020:s=2400x1000:r=25:d=0.4,format=yuv420p"])
+            .args(["-c:v", "libx264"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: no ffmpeg with x264");
+            return;
+        }
+        for blur in [0.0, 60.0] {
+            let [cpu, gpu] = [false, true]
+                .map(|use_gpu| play(&path, blur, use_gpu, channel::channel().0).unwrap().0);
+            assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
+            let differs = |(a, b): (&u8, &u8)| a.abs_diff(*b) > 2;
+            assert!(!cpu.planes.iter().zip(&gpu.planes).any(differs));
         }
     }
 }

@@ -84,6 +84,7 @@ from where the link is, not from its target.
 | --- | --- | --- |
 | `desktop` | `false` | `true` shows what was on the screen before locking |
 | `video` | `""` | A video or GIF; an absolute path, or one starting with `~/`. See [below](#video) |
+| `gpu_video` | `true` | Decodes the video on the GPU if it can. See [below](#video) |
 | `image` | `""` | PNG, JPEG or WebP; an absolute path, or one starting with `~/` |
 | `shader` | `""` | `"aurora"`, `"waves"`, `"starfield"`, or the path of a `.wgsl` file |
 | `blur` | `0.0` | Blur of the desktop, video or image in pixels, 0 to 200 |
@@ -124,6 +125,10 @@ It needs `ffmpeg`, which runs next to mlock for as long as the screen is locked.
 `pause_after` seconds without input and while the monitors are off, and then takes no more power. Until
 then it costs more than an image or a built-in shader. Pictures are scaled down to 1920x1080 and 60 per
 second at most, so a larger video looks no better and only takes more work.
+
+The GPU decodes the video if it can: with CUDA on NVIDIA, with VA-API on AMD and Intel. Otherwise, or if
+that stops working, the CPU does. The GPU way takes 100 to 200 MB more memory, and the video appears a
+fraction of a second later. For a small video, `gpu_video = false` may be the better choice.
 
 For the greeter, the file has to be readable by everyone, for example in `/etc/mlock`.
 
@@ -209,7 +214,7 @@ The clock, the date, the username, the message and the labels all have these:
 | `shadow_color` | A colour; the default is transparent, for no shadow |
 | `shadow_offset` | `[right, down]` from the text |
 | `shadow_blur` | How far the shadow spreads, 0 to 200 |
-| `glass` | `true` fills the text with the blurred background. The opacity of `color` is then how much of it covers the glass, as in `"text/60"`. Glass has no shadow |
+| `glass` | `true` fills the text with the blurred background. Dark backgrounds shine through brighter than they are. The opacity of `color` is how much of it covers the glass, as in `"text/50"`. Glass has no shadow |
 | `enter` | How it appears, see [below](#enter) |
 
 All lengths are pixels on a 1080p monitor and scale with the height of the real one. On narrow, upright

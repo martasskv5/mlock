@@ -198,7 +198,7 @@ A clock of frosted glass that grows out of the top edge:
 ```toml
 [widgets.clock]
 glass = true
-color = "text/60"
+color = "text/50"
 enter = { effect = "slide-down", distance = 400, scale = 0.1, duration = 900 }
 ```
 

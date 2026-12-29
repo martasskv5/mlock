@@ -2424,7 +2424,7 @@ mod tests {
     fn glass_text_shows_the_blurred_backdrop_and_its_tint() {
         let (width, height) = (640, 360);
         let mut renderer = BackdropGuard::new();
-        // Stripes that the blur mixes to an even grey.
+        // Stripes that the blur mixes to an even grey, which the glass brightens.
         renderer
             .set_backdrop(Backdrop::Shader(
                 "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(step(4.0, position.x % 8.0)); }"
@@ -2450,7 +2450,7 @@ mod tests {
         let rest = [0.0; 2];
         let clear = render(0.0, rest, 1.0);
         for x in 316..324 {
-            assert_pixel_near(pixel(&clear, width, x, 180), [128, 128, 128, 255], 12);
+            assert_pixel_near(pixel(&clear, width, x, 180), [223, 223, 223, 255], 10);
         }
         let outside = [
             pixel(&clear, width, 9, 180)[0],

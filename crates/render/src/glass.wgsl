@@ -8,6 +8,10 @@ struct Viewport {
 @group(2) @binding(0) var mask_texture: texture_2d<f32>;
 @group(2) @binding(1) var mask_sampler: sampler;
 
+const GAIN: f32 = 3.0;
+// Width of the shining edge, as a part of the screen's height.
+const RIM: f32 = 0.0015;
+
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
     // Where the text is in the mask.
@@ -52,12 +56,12 @@ fn coverage(uv: vec2<f32>, channel: f32) -> f32 {
 @fragment
 fn fs_main(fragment: VertexOutput) -> @location(0) vec4<f32> {
     let channel = fragment.params.z;
+    let size = vec2<f32>(textureDimensions(mask_texture));
     var covered = 0.0;
     if (fragment.params.x >= 0.99) {
         covered = coverage(fragment.mask_uv, channel);
     } else {
         // Shrunk text needs all mask pixels below this one, or its edges flicker.
-        let size = vec2<f32>(textureDimensions(mask_texture));
         let footprint = 1.0 / max(fragment.params.x, 0.02) / size;
         for (var y = 0; y < 4; y = y + 1) {
             for (var x = 0; x < 4; x = x + 1) {
@@ -67,6 +71,13 @@ fn fs_main(fragment: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     let blurred = textureSampleLevel(blur_texture, blur_sampler, fragment.uv, 0.0).rgb;
+    // Glass gathers light: this lifts dark colours, and the differences between them, the most.
+    let light = 1.0 - pow(1.0 - clamp(blurred, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(GAIN));
+    let body = mix(light, fragment.tint.rgb, fragment.tint.a);
+    // The edges that face the light, at the top left, shine.
+    let toward_light = vec2<f32>(-0.7, -1.0) * RIM * size.y / max(fragment.params.x, 0.02);
+    let beyond = coverage(fragment.mask_uv + toward_light / size, channel);
+    let rim = (1.0 - beyond) * (1.0 - fragment.tint.a);
     let alpha = covered * clamp(fragment.params.y, 0.0, 1.0);
-    return vec4<f32>(mix(blurred, fragment.tint.rgb, fragment.tint.a) * alpha, alpha);
+    return vec4<f32>(mix(body, vec3<f32>(1.0), rim) * alpha, alpha);
 }
