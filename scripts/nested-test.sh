@@ -71,7 +71,8 @@ $quit
 EOF
 chmod +x "$dir/run.sh"
 
-env -u DISPLAY -u NIRI_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE XDG_RUNTIME_DIR="$dir" WAYLAND_DISPLAY="$parent" \
+env -u DISPLAY -u NIRI_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$dir" WAYLAND_DISPLAY="$parent" \
     timeout 50 "$compositor" -c "$config" >"$dir/log" 2>&1 || true
 
 cat "$dir/out" 2>/dev/null || true

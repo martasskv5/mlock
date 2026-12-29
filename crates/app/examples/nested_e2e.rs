@@ -243,7 +243,8 @@ impl Typist {
         let mut typist = Self::connect()?;
         Ok(thread::spawn(move || {
             for (index, line) in lines.iter().enumerate() {
-                let pause = if index == 0 { 1500 } else { 800 };
+                // Generous at first: keys typed before the window has focus are lost.
+                let pause = if index == 0 { 3000 } else { 800 };
                 thread::sleep(Duration::from_millis(pause));
                 typist.type_line(line, index == 0)?;
             }

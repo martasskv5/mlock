@@ -17,7 +17,7 @@ use glyphon::{
     Viewport,
 };
 use icons::{ICON_ATTRIBUTES, IconInstance};
-use mlock_core::{Scene, TextAlign, TextRun};
+use mlock_core::{RectShape, Scene, TextAlign, TextRun};
 use overlay::{OverlayCache, OverlayRenderer, PanelInstance};
 use rects::{RECT_ATTRIBUTES, RectInstance};
 use text::{CachedText, TextKey};
@@ -713,7 +713,8 @@ impl Renderer {
         height: u32,
         texts: &[TextRun],
         frame: u64,
-        overlay: bool,
+        // Set for the overlay's texts, which are clipped to its panel.
+        panel: Option<&RectShape>,
     ) -> Result<(), RenderError> {
         let mut placements = Vec::with_capacity(texts.len());
         {
@@ -765,6 +766,18 @@ impl Renderer {
             .viewport
             .update(queue, Resolution { width, height });
 
+        let mut bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: i32::try_from(width).unwrap_or(i32::MAX),
+            bottom: i32::try_from(height).unwrap_or(i32::MAX),
+        };
+        if let Some(panel) = panel {
+            bounds.left = bounds.left.max(panel.x as i32);
+            bounds.top = bounds.top.max(panel.y as i32);
+            bounds.right = bounds.right.min((panel.x + panel.width) as i32);
+            bounds.bottom = bounds.bottom.min((panel.y + panel.height) as i32);
+        }
         let areas = placements.iter().filter_map(|placement| {
             let cached = text_cache.get(&placement.key)?;
             Some(TextArea {
@@ -772,17 +785,12 @@ impl Renderer {
                 left: placement.left,
                 top: placement.top,
                 scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: i32::try_from(width).unwrap_or(i32::MAX),
-                    bottom: i32::try_from(height).unwrap_or(i32::MAX),
-                },
+                bounds,
                 default_color: glyphon_color(placement.color),
                 custom_glyphs: &[],
             })
         });
-        let renderer = if overlay {
+        let renderer = if panel.is_some() {
             &mut resources.overlay_text_renderer
         } else {
             &mut resources.text_renderer
@@ -875,9 +883,16 @@ impl Renderer {
 
         let frame = self.text_frame;
         self.text_frame = self.text_frame.wrapping_add(1);
-        self.prepare_text(format, width, height, &scene.texts, frame, false)?;
+        self.prepare_text(format, width, height, &scene.texts, frame, None)?;
         if let Some(overlay) = scene_overlay {
-            self.prepare_text(format, width, height, &overlay.texts, frame, true)?;
+            self.prepare_text(
+                format,
+                width,
+                height,
+                &overlay.texts,
+                frame,
+                Some(&overlay.panel),
+            )?;
         }
         self.backdrop
             .prepare(&self.device, &self.queue, format, width, height, scene);

@@ -24,6 +24,8 @@ pub struct Session {
     pub command: Vec<String>,
     /// `DesktopNames`, for `XDG_CURRENT_DESKTOP`.
     pub desktop_names: Vec<String>,
+    /// `TryExec`: a program without which the session should not be offered.
+    pub try_exec: Option<String>,
 }
 
 /// Loads the sessions of both system directories, Wayland first, each sorted by name.
@@ -88,6 +90,7 @@ pub fn parse_session(id: &str, text: &str, kind: SessionKind) -> Option<Session>
     let mut no_display = None;
     let mut name = None;
     let mut exec = None;
+    let mut try_exec = None;
     let mut desktop_names = None;
 
     for line in text.lines() {
@@ -115,6 +118,7 @@ pub fn parse_session(id: &str, text: &str, kind: SessionKind) -> Option<Session>
             "NoDisplay" if no_display.is_none() => no_display = Some(value),
             "Name" if name.is_none() => name = Some(value),
             "Exec" if exec.is_none() => exec = Some(value),
+            "TryExec" if try_exec.is_none() => try_exec = Some(value),
             "DesktopNames" if desktop_names.is_none() => desktop_names = Some(value),
             _ => {}
         }
@@ -136,7 +140,7 @@ pub fn parse_session(id: &str, text: &str, kind: SessionKind) -> Option<Session>
     }
 
     let command = parse_exec(exec?)?;
-    if command.is_empty() {
+    if command.first().is_none_or(String::is_empty) {
         return None;
     }
 
@@ -157,6 +161,7 @@ pub fn parse_session(id: &str, text: &str, kind: SessionKind) -> Option<Session>
         kind,
         command,
         desktop_names,
+        try_exec: try_exec.map(unescape).filter(|program| !program.is_empty()),
     })
 }
 

@@ -145,7 +145,10 @@ pub fn run(
     handle
         .insert_source(replies, |event, _, app| match event {
             channel::Event::Msg(reply) => app.on_reply(reply),
-            channel::Event::Closed => app.state.fail("The authentication thread stopped"),
+            channel::Event::Closed => {
+                app.state.fail("The authentication thread stopped");
+                app.redraw_all();
+            }
         })
         .map_err(|e| anyhow!("{e}"))?;
     handle
@@ -310,7 +313,7 @@ impl App {
             Reply::SessionStarted => self.exit = Some(Ok(())),
             Reply::Failed(message) => self.state.fail(&message),
         }
-        self.menu.select_user(self.state.username());
+        self.menu.select_user(self.state.chosen_user());
         self.redraw_all();
     }
 
@@ -432,18 +435,22 @@ impl App {
     fn on_backdrop(&mut self, result: Result<Backdrop>) {
         let result = result.and_then(|backdrop| {
             let is_shader = matches!(backdrop, Backdrop::Shader(_));
+            // There is nothing to fade in without a backdrop.
+            let dim = match backdrop {
+                Backdrop::None => 1.0,
+                _ => self.config.background.dim,
+            };
             self.renderer.set_backdrop(backdrop)?;
-            Ok(is_shader)
+            Ok((is_shader, dim))
         });
-        let is_shader = result.unwrap_or_else(|error| {
+        let (is_shader, dim) = result.unwrap_or_else(|error| {
             log::error!("{error:#}; using the plain background");
             self.state.notify("The background cannot be shown");
             if let Err(error) = self.renderer.set_backdrop(Backdrop::None) {
                 log::error!("{error}");
             }
-            false
+            (false, 1.0)
         });
-        let dim = self.config.background.dim;
         self.animation.reveal(is_shader, dim, Instant::now());
         self.redraw_all();
     }
@@ -553,7 +560,7 @@ impl App {
         for action in actions {
             self.perform(Some(action));
         }
-        self.menu.select_user(self.state.username());
+        self.menu.select_user(self.state.chosen_user());
         self.redraw_all();
     }
 
@@ -595,7 +602,7 @@ impl App {
             Choice::User(name) => {
                 let action = self.state.select_user(&name);
                 self.perform(action);
-                self.menu.select_user(self.state.username());
+                self.menu.select_user(self.state.chosen_user());
             }
             Choice::Session(index) => {
                 self.launch = index;
@@ -654,6 +661,8 @@ impl App {
             event.position.1 as f32 * scale as f32,
         );
         let is_active = self.active_surface.as_ref() == Some(&event.surface);
+        // Otherwise an animation started below would skip the time since the last frame.
+        self.advance_animations();
         let settings = &self.config.settings;
         let target = self.menu.target_at(settings, size, is_active, point);
         let mut changed = false;
@@ -921,6 +930,7 @@ impl OutputHandler for App {
         self.active_surface = active.filter(|surface| self.view_index(surface).is_some());
         if self.active_surface.is_none() {
             self.menu.close();
+            self.redraw_all();
         }
     }
 }

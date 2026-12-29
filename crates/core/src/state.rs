@@ -109,6 +109,11 @@ impl UiState {
         self.username.as_deref()
     }
 
+    /// The user to log in next, even while the backend is still busy with another one.
+    pub fn chosen_user(&self) -> Option<&str> {
+        self.next_user.as_deref().or(self.username())
+    }
+
     pub fn phase(&self) -> &Phase {
         &self.phase
     }
@@ -487,6 +492,7 @@ mod tests {
         assert_eq!(state.select_user("ann"), begin("ann"));
         // The answer for ann is still on its way.
         assert_eq!(state.select_user("bob"), None);
+        assert_eq!(state.chosen_user(), Some("bob"));
         type_text(&mut state, "early");
         assert_eq!(state.apply(password_prompt()), begin("bob"));
         assert_eq!(state.username(), Some("bob"));

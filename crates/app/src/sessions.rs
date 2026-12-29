@@ -36,12 +36,20 @@ fn offer(
     let mut selected = None;
     let mut launches = Vec::new();
     for session in sessions {
+        if session.kind == SessionKind::X11 && config.x11_wrapper.is_empty() {
+            continue;
+        }
         let wrapper: &[String] = match session.kind {
             SessionKind::Wayland => &[],
             SessionKind::X11 => &config.x11_wrapper,
         };
         let program = wrapper.first().unwrap_or(&session.command[0]);
-        if !is_installed(program) || !is_installed(&session.command[0]) {
+        let needed = [
+            Some(program),
+            Some(&session.command[0]),
+            session.try_exec.as_ref(),
+        ];
+        if needed.into_iter().flatten().any(|p| !is_installed(p)) {
             continue;
         }
         if selected.is_none() && is_same_command(&session.command, &config.command) {
@@ -114,6 +122,7 @@ mod tests {
             kind,
             command: command.split(' ').map(Into::into).collect(),
             desktop_names: vec![id.into(), "wlroots".into()],
+            try_exec: None,
         }
     }
 
@@ -157,6 +166,19 @@ mod tests {
         assert_eq!(launches[1].command, ["startx", "/usr/bin/env", "i3", "-a"]);
         assert_eq!(launches[1].env[0], "XDG_SESSION_TYPE=x11");
         let (launches, _) = offer(sessions(), &config, |program| program != "startx");
+        assert_eq!(launches.len(), 1);
+        let config = GreeterConfig {
+            x11_wrapper: Vec::new(),
+            ..config
+        };
+        assert_eq!(offer(sessions(), &config, |_| true).0.len(), 1);
+    }
+
+    #[test]
+    fn hides_sessions_whose_try_exec_is_missing() {
+        let mut niri = session("niri", SessionKind::Wayland, "env niri");
+        niri.try_exec = Some("niri".into());
+        let (launches, _) = offer(vec![niri], &GreeterConfig::default(), |p| p != "niri");
         assert_eq!(launches.len(), 1);
     }
 

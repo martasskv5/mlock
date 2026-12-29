@@ -1,6 +1,11 @@
 //! What the settings popover lists, and the controls that reach outside the process.
 
-use std::{io, path::Path, process::Command, thread};
+use std::{
+    path::Path,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+};
 
 use mlock_core::{
     Config, SessionCapabilities, accounts,
@@ -210,15 +215,24 @@ pub fn power(action: PowerAction, notices: Sender<String>) {
     run(&args, &format!("Cannot {verb}"), notices);
 }
 
-/// Runs a command without blocking the UI.
+/// Whether a command is still running.
+static IS_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Runs a command without blocking the UI. Ignored while another one runs, so that repeated clicks
+/// cannot pile up processes.
 fn run(args: &[&str], error: &str, notices: Sender<String>) {
+    if IS_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let mut command = Command::new(args[0]);
     command.args(&args[1..]);
     let error = error.to_owned();
     let result = thread::Builder::new()
         .name("control".into())
         .spawn(move || {
-            let problem = match command.output() {
+            let output = command.output();
+            IS_BUSY.store(false, Ordering::Release);
+            let problem = match output {
                 Ok(output) if output.status.success() => return,
                 Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
                 Err(error) => error.to_string(),
@@ -228,12 +242,9 @@ fn run(args: &[&str], error: &str, notices: Sender<String>) {
             drop(notices.send(error));
         });
     if let Err(error) = result {
-        report(&error);
+        IS_BUSY.store(false, Ordering::Release);
+        log::error!("cannot start a thread: {error}");
     }
-}
-
-fn report(error: &io::Error) {
-    log::error!("cannot start a thread: {error}");
 }
 
 #[cfg(test)]

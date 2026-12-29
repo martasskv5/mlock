@@ -151,6 +151,11 @@ impl Menu {
 
     pub fn step(&mut self, dt: f32) {
         self.progress.step(dt);
+        // Closing ends at the first touch; a bounce would make the card flash up again.
+        if !self.is_open && self.progress.value <= 0.0 {
+            self.progress.value = 0.0;
+            self.progress.velocity = 0.0;
+        }
     }
 
     pub fn toggle(&mut self) {
@@ -184,6 +189,11 @@ impl Menu {
             *old = section;
             if self.focus.is_some_and(|(s, _)| s == index) {
                 self.clear_focus();
+            }
+            // Outdated until the pointer moves.
+            self.hover = Target::Outside;
+            if self.is_empty() {
+                self.close();
             }
         }
     }
@@ -318,8 +328,14 @@ impl Menu {
             Corner::BottomLeft => (true, false),
             Corner::BottomRight => (false, false),
         };
-        let margin = settings.margin * unit;
         let size = settings.icon_size * unit;
+        // A margin that leaves no room for the popover is reduced.
+        let sections = self.sections.iter().filter(|s| !s.items.is_empty()).count() as f32;
+        let smallest = 2.0 * PADDING + sections * (TITLE_HEIGHT + ROW_HEIGHT);
+        let margin = (settings.margin * unit)
+            .min((width - PANEL_WIDTH * unit) / 2.0)
+            .min((height - size - (GAP + GEAR_PADDING + smallest) * unit) / 2.0)
+            .max(0.0);
         let padding = GEAR_PADDING * unit;
         let gear = Area {
             x: if is_left {
@@ -656,6 +672,31 @@ mod tests {
     }
 
     #[test]
+    fn an_excessive_margin_keeps_the_popover_on_screen() {
+        let menu = open(vec![users(9), users(9), power()]);
+        for position in CORNERS {
+            let settings = SettingsConfig {
+                position,
+                margin: 400.0,
+                icon_size: 100.0,
+            };
+            for (width, height) in [(1920.0, 1080.0), (1080.0, 1920.0), (1280.0, 720.0)] {
+                let panel = menu.geometry(&settings, width, height).panel;
+                assert!(panel.width >= 200.0);
+                assert!(
+                    panel.x >= 0.0 && panel.x + panel.width <= width,
+                    "{panel:?}"
+                );
+                assert!(
+                    panel.y >= 0.0 && panel.y + panel.height <= height,
+                    "{panel:?}"
+                );
+            }
+            menu.geometry(&settings, 1.0, 1.0);
+        }
+    }
+
+    #[test]
     fn finds_what_is_under_the_pointer() {
         let menu = open(vec![users(2), power()]);
         for position in CORNERS {
@@ -765,9 +806,13 @@ mod tests {
             1.0
         );
         menu.close();
+        let mut was_visible = true;
         for _ in 0..300 {
-            menu.step(0.01);
+            menu.step(1.0 / 144.0);
+            assert!(was_visible || !menu.is_visible(), "flashed up again");
+            was_visible = menu.is_visible();
         }
+        assert!(!menu.is_animating());
         assert!(!menu.is_visible());
         assert!(menu.draw_popover(&settings, &theme, size).is_none());
     }
