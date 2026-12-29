@@ -12,7 +12,8 @@ pub struct Animation {
     /// Whether the backdrop moves by itself.
     is_shader: bool,
     pause_after: Option<Duration>,
-    time: f32,
+    /// `f64`, because adding frame times to a large `f32` stops having any effect within days.
+    time: f64,
     last_step: Instant,
     last_input: Instant,
     /// Fades from the plain background to the configured dimming once the backdrop is ready.
@@ -59,7 +60,7 @@ impl Animation {
     pub fn step(&mut self, now: Instant) {
         let step = now.saturating_duration_since(self.last_step).min(MAX_STEP);
         if self.is_running(now) {
-            self.time += step.as_secs_f32();
+            self.time += step.as_secs_f64();
             self.dim.step(step.as_secs_f32());
         }
         self.last_step = now;
@@ -67,7 +68,7 @@ impl Animation {
 
     pub fn inputs(&self, typing_energy: f32) -> BackdropInputs {
         BackdropInputs {
-            time: self.time,
+            time: self.time as f32,
             typing_energy,
             dim: self.dim.value.clamp(0.0, 1.0),
         }
@@ -120,6 +121,19 @@ mod tests {
             time > frozen && time < frozen + 0.02,
             "no jump after a pause"
         );
+    }
+
+    #[test]
+    fn time_still_advances_after_a_week() {
+        let mut now = Instant::now();
+        let mut animation = Animation::new(None, now);
+        animation.reveal(true, 0.0, now);
+        animation.time = 604_800.0;
+        for _ in 0..1000 {
+            now += FRAME;
+            animation.step(now);
+        }
+        assert!((animation.time - 604_807.0).abs() < 0.01);
     }
 
     #[test]

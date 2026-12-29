@@ -401,7 +401,10 @@ impl App {
         let Some((width, height)) = view.size else {
             return;
         };
-        let (width, height) = (width.max(1) * view.scale, height.max(1) * view.scale);
+        let (width, height) = (
+            width.max(1).saturating_mul(view.scale),
+            height.max(1).saturating_mul(view.scale),
+        );
         view.needs_redraw = false;
         let scene = build_scene(
             &self.state,
@@ -413,12 +416,17 @@ impl App {
         );
         match view.present(qh, &self.conn, &mut self.renderer, &scene, width, height) {
             Ok(FrameOutcome::Presented) => view.frame_pending = true,
-            Ok(FrameOutcome::Skipped) => view.needs_redraw = true,
+            // Retried by the next tick. A callback of an earlier frame may never come, for example
+            // while the compositor waits for the new size, so do not wait for it.
+            Ok(FrameOutcome::Skipped) => {
+                view.frame_pending = false;
+                view.needs_redraw = true;
+            }
             // Keep running: typing the password blindly still unlocks, exiting never would.
-            // The next tick retries.
             Err(error) => {
                 log::error!("cannot draw: {error:#}");
                 view.swapchain = None;
+                view.frame_pending = false;
                 view.needs_redraw = true;
             }
         }
@@ -622,6 +630,11 @@ impl CompositorHandler for App {
         let animating = self.state.is_animating() || self.animation.is_running(Instant::now());
         if animating {
             self.advance_animations();
+            // An output that is off now must catch up when it wakes, even if everything has
+            // settled by then.
+            for view in &mut self.views {
+                view.needs_redraw = true;
+            }
         }
         if animating || self.views[index].needs_redraw {
             self.draw(qh, index);

@@ -117,8 +117,8 @@ Set in `[background]` of `/etc/mlock/config.toml`; try a copy with `--preview --
   `position` is the pixel and the result an sRGB colour. Test your shaders in the preview: an
   invalid one falls back to the plain background, but one that hangs the GPU hangs the lockscreen.
 
-`dim` fades either one towards `theme.background`. A wallpaper is drawn once and costs nothing
-afterwards. A shader redraws every frame, and freezes after `pause_after` seconds without input or
+`dim` fades either one towards `theme.background`. After its fade-in a wallpaper is redrawn
+only when the UI changes. A shader redraws every frame, and freezes after `pause_after` seconds without input or
 while the monitor is off.
 
 ## Layout

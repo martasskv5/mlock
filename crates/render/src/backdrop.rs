@@ -223,14 +223,13 @@ impl BackdropRenderer {
         source: &str,
     ) -> Result<ActiveBackdrop, RenderError> {
         let combined = format!("{}\n{}\n{}", shaders::PRELUDE, source, WRAPPER);
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mlock backdrop shader"),
-            source: wgpu::ShaderSource::Wgsl(combined.into()),
-        });
-        if let Some(error) = pollster::block_on(scope.pop()) {
-            return Err(RenderError::Shader(error.to_string()));
-        }
+        let module = catch_errors(device, || {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("mlock backdrop shader"),
+                source: wgpu::ShaderSource::Wgsl(combined.into()),
+            })
+        })
+        .map_err(RenderError::Shader)?;
 
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let pipeline = build_pipeline(
@@ -441,40 +440,59 @@ fn build_pipeline(
     vertex_entry: &str,
     fragment_entry: &str,
 ) -> Result<wgpu::RenderPipeline, String> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some(vertex_entry),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some(fragment_entry),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState {
-            count: 1,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: None,
-    });
-    match pollster::block_on(scope.pop()) {
+    catch_errors(device, || {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(vertex_entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fragment_entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    })
+}
+
+/// Runs `create` and reports any error instead of returning an unusable object. Drivers report
+/// failed compilations as internal errors.
+fn catch_errors<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T, String> {
+    let scopes = [
+        wgpu::ErrorFilter::OutOfMemory,
+        wgpu::ErrorFilter::Internal,
+        wgpu::ErrorFilter::Validation,
+    ]
+    .map(|filter| device.push_error_scope(filter));
+    let created = create();
+    // Scopes form a stack: the last one pushed must be popped first.
+    let mut errors = scopes
+        .into_iter()
+        .rev()
+        .filter_map(|scope| pollster::block_on(scope.pop()))
+        .collect::<Vec<_>>();
+    match errors.pop() {
         Some(error) => Err(error.to_string()),
-        None => Ok(pipeline),
+        None => Ok(created),
     }
 }

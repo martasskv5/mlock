@@ -2,13 +2,20 @@
 
 use std::path::Path;
 
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, metadata::Orientation};
+use image::{
+    DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
+    error::{LimitError, LimitErrorKind},
+    metadata::Orientation,
+};
 
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 
 const MAX_DIMENSION: u32 = 16384;
-const MAX_ALLOC: u64 = 1 << 30;
+/// Twice the pixels of an 8K image, so that a corrupt or absurd file cannot exhaust memory.
+const MAX_PIXELS: u64 = 64 << 20;
+const MAX_ALLOC: u64 = MAX_PIXELS * 8;
+const MAX_BLUR: f32 = 200.0;
 
 /// Opaque `WIDTH` x `HEIGHT` RGBA8 pixels, rows tightly packed.
 pub struct Wallpaper {
@@ -35,7 +42,13 @@ pub fn load(path: &Path, blur: f32) -> Result<Wallpaper, WallpaperError> {
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     limits.reserve(decoder.total_bytes())?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        let kind = LimitErrorKind::DimensionError;
+        return Err(ImageError::Limits(LimitError::from_kind(kind)).into());
+    }
+    // Reduced to 8 bits first, because rotating needs a second copy.
+    let mut image = DynamicImage::ImageRgba8(DynamicImage::from_decoder(decoder)?.into_rgba8());
     image.apply_orientation(orientation);
 
     let (sw, sh) = (image.width(), image.height());
@@ -81,7 +94,7 @@ pub fn load(path: &Path, blur: f32) -> Result<Wallpaper, WallpaperError> {
     }
 
     if blur.is_finite() && blur > 0.0 {
-        rgba = image::imageops::fast_blur(&rgba, blur / 2.0);
+        rgba = image::imageops::fast_blur(&rgba, blur.min(MAX_BLUR) / 2.0);
         for pixel in rgba.pixels_mut() {
             pixel[3] = 255;
         }

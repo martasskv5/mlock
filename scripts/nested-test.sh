@@ -6,7 +6,7 @@ set -eu
 cd "$(dirname "$0")/.."
 scenario=${1:-lock}
 compositor=${2:-Hyprland}
-mlock_config=${3:+$(realpath "$3")}
+export MLOCK_TEST_CONFIG=${3:+$(realpath "$3")}
 
 cargo build -q -p mlock --example nested_e2e
 binary=$PWD/target/debug/examples/nested_e2e
@@ -52,7 +52,7 @@ cat >"$dir/run.sh" <<EOF
 #!/bin/sh
 $prepare
 status=0
-WAYLAND_DEBUG=client "$binary" $scenario "$mlock_config" >"$dir/out" 2>"$dir/wire" || status=\$?
+WAYLAND_DEBUG=client "$binary" $scenario "\$MLOCK_TEST_CONFIG" >"$dir/out" 2>"$dir/wire" || status=\$?
 echo "\$status" >"$dir/status"
 $quit
 EOF

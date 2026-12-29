@@ -30,6 +30,20 @@ pub fn preset(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Parses and validates a shader without touching the GPU.
+pub fn check(source: &str) -> Result<(), String> {
+    use wgpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    let source = format!("{PRELUDE}\n{source}");
+    let module = wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
+    Validator::new(ValidationFlags::all(), Capabilities::default())
+        .validate(&module)
+        .map_err(|e| e.emit_to_string(&source))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -89,5 +103,12 @@ mod tests {
     #[test]
     fn unknown_preset_is_none() {
         assert!(preset("nope").is_none());
+    }
+
+    #[test]
+    fn check_accepts_presets_and_rejects_errors() {
+        assert_eq!(check(preset("waves").unwrap()), Ok(()));
+        assert!(check("fn background(").is_err());
+        assert!(check("fn background(p: vec2<f32>) -> vec3<f32> { return 1; }").is_err());
     }
 }
