@@ -394,12 +394,12 @@ mod tests {
         };
         let shipped = count(include_str!("../../../dist/themes/default.toml"));
         for (name, options) in [
-            ("clock", 14),
-            ("date", 14),
-            ("username", 13),
-            ("message", 15),
-            ("input", 23),
-            ("settings", 11),
+            ("clock", 15),
+            ("date", 15),
+            ("username", 14),
+            ("message", 16),
+            ("input", 24),
+            ("settings", 12),
         ] {
             assert_eq!(shipped[name].as_table().unwrap().len(), options, "{name}");
         }
@@ -514,6 +514,18 @@ mod tests {
     }
 
     #[test]
+    fn font_axes_of_a_widget_add_to_the_common_ones() {
+        let text = "[widgets]\naxes = { ROND = 100, GRAD = 1 }\n\
+                    [widgets.clock]\naxes = { GRAD = 50, opsz = 14.5 }";
+        let widgets = Config::parse(text, None).unwrap().widgets;
+        let axes: Vec<_> = widgets.axes(&widgets.clock.axes).iter().collect();
+        assert_eq!(
+            axes,
+            [(*b"GRAD", 50.0), (*b"ROND", 100.0), (*b"opsz", 14.5)]
+        );
+    }
+
+    #[test]
     fn parses_the_gear_placement() {
         let text = "[widgets.settings]\nanchor = \"top-left\"\nmargin = 48";
         let settings = Config::parse(text, None).unwrap().widgets.settings;
@@ -545,6 +557,10 @@ mod tests {
             "[widgets.settings]\nanchor = \"center\"",
             "[widgets.settings]\nmargin = -1",
             "[widgets]\nscale = 0",
+            "[widgets]\naxes = { round = 1 }",
+            "[widgets]\naxes = { wght = 400 }",
+            "[widgets.clock]\naxes = { ROND = inf }",
+            "[widgets.clock]\naxes = { ROND = \"1\" }",
             "[widgets.clock.enter]\neffect = \"spin\"",
             "[widgets.clock.enter]\ndistance = -1",
             "[animation]\nspeed = -1",

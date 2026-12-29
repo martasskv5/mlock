@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::{clock, colors::ColorRef, motion::Enter};
+use crate::{axes::Axes, clock, colors::ColorRef, motion::Enter};
 
 /// Where a widget is placed. Its own matching point is put there: `top-left` aligns the top left
 /// corner of the widget with that of the screen.
@@ -102,6 +102,7 @@ pub struct TextStyle<'a> {
     pub scale: f32,
     pub opacity: f32,
     pub font: &'a str,
+    pub axes: &'a Axes,
     pub size: f32,
     pub weight: u16,
     pub color: ColorRef,
@@ -129,6 +130,8 @@ macro_rules! text_widget {
                 opacity: f32 = 1.0,
                 /// Empty for `widgets.font`.
                 font: String = String::new(),
+                /// Of a variable font, on top of `widgets.axes`.
+                axes: Axes = Axes::default(),
                 size: f32 = $size,
                 weight: u16 = $weight,
                 color: ColorRef = color($color),
@@ -152,6 +155,7 @@ macro_rules! text_widget {
                     scale: self.scale,
                     opacity: self.opacity,
                     font: &self.font,
+                    axes: &self.axes,
                     size: self.size,
                     weight: self.weight,
                     color: self.color,
@@ -237,6 +241,7 @@ config! {
         error_color: ColorRef = color("error"),
         /// Empty for `widgets.font`.
         font: String = String::new(),
+        axes: Axes = Axes::default(),
         size: f32 = 20.0,
         weight: u16 = 400,
         /// Visible answers, such as the username.
@@ -269,6 +274,7 @@ config! {
         active_color: ColorRef = color("text"),
         /// Of the popover; empty for `widgets.font`.
         font: String = String::new(),
+        axes: Axes = Axes::default(),
         /// Corner radius of the popover.
         radius: f32 = 18.0,
         /// Of the gear.
@@ -280,6 +286,8 @@ config! {
     Widgets {
         /// Family of every widget without its own.
         font: String = "sans-serif".into(),
+        /// Settings of a variable font besides the weight, by the tag of the axis.
+        axes: Axes = Axes::default(),
         /// Applies on top of each widget's own, and to the offsets.
         scale: f32 = 1.0,
         /// Applies on top of each widget's own.
@@ -300,19 +308,27 @@ impl Widgets {
         if own.is_empty() { &self.font } else { own }
     }
 
-    /// Every configured family; a font used by several widgets repeats.
-    pub fn fonts(&self) -> Vec<&str> {
-        let labels = self.labels.values().map(|label| self.font(&label.font));
+    pub fn axes(&self, own: &Axes) -> Axes {
+        own.over(&self.axes)
+    }
+
+    /// Every configured family with the axes set next to it; a font used by several widgets repeats.
+    pub fn fonts(&self) -> Vec<(&str, &Axes)> {
         let widgets = [
-            &self.font,
-            self.font(&self.clock.font),
-            self.font(&self.date.font),
-            self.font(&self.username.font),
-            self.font(&self.message.font),
-            self.font(&self.input.font),
-            self.font(&self.settings.font),
+            (&self.font, &self.axes),
+            (&self.clock.font, &self.clock.axes),
+            (&self.date.font, &self.date.axes),
+            (&self.username.font, &self.username.axes),
+            (&self.message.font, &self.message.axes),
+            (&self.input.font, &self.input.axes),
+            (&self.settings.font, &self.settings.axes),
         ];
-        widgets.into_iter().chain(labels).collect()
+        let labels = self.labels.values().map(|label| (&label.font, &label.axes));
+        widgets
+            .into_iter()
+            .chain(labels)
+            .map(|(font, axes)| (self.font(font), axes))
+            .collect()
     }
 
     fn enters(&self) -> impl Iterator<Item = (String, &Enter)> {

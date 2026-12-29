@@ -21,8 +21,9 @@ panel = "#28261ea6"
 leave = 300
 
 [widgets]
-# The first one that is installed
-font = "Google Sans Flex Freeze, Google Sans Flex"
+font = "Google Sans Flex"
+# Rounded ends
+axes = { ROND = 100 }
 
 [widgets.clock]
 anchor = "center"

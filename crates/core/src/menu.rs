@@ -512,6 +512,7 @@ impl Menu {
             y: y + dy,
             size: size * unit,
             family: config.widgets.font(&settings.font).to_owned(),
+            axes: config.widgets.axes(&settings.axes),
             weight,
             color: color.fade(content_opacity),
             align,

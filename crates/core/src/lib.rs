@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod animation;
 pub mod auth;
+pub mod axes;
 pub mod capabilities;
 pub mod clock;
 pub mod colors;

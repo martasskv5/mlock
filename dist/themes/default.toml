@@ -48,6 +48,9 @@ leave = 0
 # scale     Size of the whole widget, 0.1 to 10
 # opacity   0 to 1
 # font      Family name as listed by `fc-list : family`; "" uses the one below
+# axes      Settings of a variable font besides the weight, like { ROND = 100, wdth = 90 }. Those of
+#           [widgets] apply to every widget. `fc-list` names the file of a font, and
+#           `fc-query FILE | grep variable` tells whether it is variable
 # size      Font size
 # weight    100 (thin) to 900 (black); 400 is regular, 700 bold. The nearest one the font has is used
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
@@ -61,6 +64,7 @@ leave = 0
 
 [widgets]
 font = "sans-serif"
+axes = {}
 # Both apply to all widgets, on top of their own
 scale = 1.0
 opacity = 1.0
@@ -72,6 +76,7 @@ offset = [0, -173]
 scale = 1.0
 opacity = 1.0
 font = ""
+axes = {}
 size = 128
 weight = 600
 color = "text"
@@ -89,6 +94,7 @@ offset = [0, 96]
 scale = 1.0
 opacity = 1.0
 font = ""
+axes = {}
 size = 26
 weight = 400
 color = "muted"
@@ -105,6 +111,7 @@ offset = [0, -58]
 scale = 1.0
 opacity = 1.0
 font = ""
+axes = {}
 size = 22
 weight = 500
 color = "text"
@@ -121,6 +128,7 @@ offset = [0, 60]
 scale = 1.0
 opacity = 1.0
 font = ""
+axes = {}
 size = 18
 weight = 400
 color = "text"
@@ -149,6 +157,7 @@ border_color = "muted/35"
 active_color = "accent"
 error_color = "error"
 font = ""
+axes = {}
 size = 20
 weight = 400
 text_color = "text"
@@ -179,6 +188,7 @@ color = "muted"
 active_color = "text"
 # Of the popover
 font = ""
+axes = {}
 # Corner radius of the popover
 radius = 18
 enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }

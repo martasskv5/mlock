@@ -1,5 +1,6 @@
 //! Resolution-dependent draw list. Everything is in physical pixels, origin top-left.
 
+use crate::axes::Axes;
 use serde::{Deserialize, Deserializer, de::Error};
 
 /// Non-premultiplied sRGB colour, components in `0.0..=1.0`.
@@ -107,6 +108,8 @@ pub struct TextRun {
     pub size: f32,
     /// Family name, or a generic one (`sans-serif`, `serif`, `monospace`).
     pub family: String,
+    /// Settings of a variable font besides the weight.
+    pub axes: Axes,
     /// CSS weight, `100..=900`.
     pub weight: u16,
     pub color: Color,

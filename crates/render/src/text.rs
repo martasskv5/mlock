@@ -3,7 +3,9 @@ use glyphon::{
     cosmic_text::skrifa::{FontRef, MetadataProvider, Tag},
     fontdb::{Database, FaceInfo},
 };
-use mlock_core::TextRun;
+use mlock_core::{TextRun, axes::Axes};
+
+use crate::variable;
 
 /// Cache key for a shaped single-line text buffer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -11,6 +13,7 @@ pub(crate) struct TextKey {
     pub text: String,
     pub size_bits: u32,
     pub family: String,
+    pub axes: Axes,
     pub weight: u16,
 }
 
@@ -20,6 +23,7 @@ impl TextKey {
             text: run.text.clone(),
             size_bits: run.size.to_bits(),
             family: run.family.clone(),
+            axes: run.axes.clone(),
             weight: run.weight,
         }
     }
@@ -44,7 +48,8 @@ impl CachedText {
         let family = find_family(db, &run.family)
             .unwrap_or_else(|| db.family_name(&Family::SansSerif))
             .to_owned();
-        let weight = nearest_weight(db, &family, run.weight);
+        let family = variable::with_axes(font_system, &family, &run.axes);
+        let weight = nearest_weight(font_system.db(), &family, run.weight);
         let attrs = Attrs::new()
             .family(Family::Name(&family))
             .weight(Weight(weight));

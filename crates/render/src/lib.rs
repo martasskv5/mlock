@@ -6,6 +6,7 @@ mod overlay;
 mod rects;
 pub mod shaders;
 mod text;
+mod variable;
 pub mod wallpaper;
 
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use glyphon::{
     Viewport,
 };
 use icons::{ICON_ATTRIBUTES, IconInstance};
-use mlock_core::{RectShape, Scene, TextAlign, TextRun};
+use mlock_core::{RectShape, Scene, TextAlign, TextRun, axes::Axes};
 use overlay::{OverlayCache, OverlayRenderer, PanelInstance};
 use rects::{RECT_ATTRIBUTES, RectInstance};
 use text::{CachedText, TextKey};
@@ -335,9 +336,17 @@ impl Renderer {
         Ok(OutputSurface { surface, config })
     }
 
-    /// Whether text in `family` will use it instead of falling back to the sans-serif font.
-    pub fn has_font(&self, family: &str) -> bool {
-        text::find_family(self.font_system.db(), family).is_some()
+    /// Returns why text in `family` will not look as wanted, if so.
+    pub fn font_problem(&self, family: &str, axes: &Axes) -> Option<String> {
+        let db = self.font_system.db();
+        let Some(found) = text::find_family(db, family) else {
+            return Some(format!("The font \"{family}\" is not installed"));
+        };
+        let missing = axes
+            .iter()
+            .find(|(tag, _)| !variable::has_axis(db, found, *tag))?;
+        let tag = String::from_utf8_lossy(&missing.0).into_owned();
+        Some(format!("The font \"{found}\" has no axis {tag}"))
     }
 
     /// Replaces the backdrop on every output. On error nothing is drawn behind the UI but
@@ -1278,6 +1287,7 @@ mod tests {
             y,
             size: 32.0,
             family: "sans-serif".into(),
+            axes: Axes::default(),
             weight: 400,
             color: Color::rgb8(255, 255, 255),
             align: TextAlign::Center,

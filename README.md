@@ -141,6 +141,9 @@ font = "Noto Serif"
 
 `[widgets.labels.NAME]` adds more texts: times, or the output of a command such as the weather.
 
+`axes` sets the other axes of a variable font, for all widgets or for one, so there is no need for a
+frozen copy: `axes = { ROND = 100, wdth = 90 }`. The screen says if the font lacks an axis.
+
 Every widget has an `enter` animation, for example a clock that flies in from the top and a date that
 follows:
 
