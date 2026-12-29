@@ -2,7 +2,8 @@
 //!
 //! PAM drives the conversation through a blocking callback, so each conversation runs
 //! `pam_authenticate` on its own thread and trades steps for answers over channels. Dropping the
-//! channels makes the callback fail, which ends the thread.
+//! channels parks the thread until the process exits: if the callback failed instead, `pam_faillock`
+//! would count a failed attempt although nobody entered anything.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -66,6 +67,9 @@ mod ffi {
         pub fn pam_strerror(handle: *mut Handle, code: c_int) -> *const c_char;
     }
 }
+
+/// Not a PAM status: nobody waits for the conversation any more.
+const ABANDONED: c_int = -1;
 
 struct Conversation {
     answers: Sender<Option<Secret>>,
@@ -257,6 +261,11 @@ extern "C" fn converse(
                         wipe_and_free((*answers.add(j)).text);
                     }
                     libc::free(answers.cast());
+                    if status == ABANDONED {
+                        loop {
+                            thread::park();
+                        }
+                    }
                     return status;
                 }
             }
@@ -289,7 +298,7 @@ unsafe fn answer(port: &Port, message: &ffi::Message) -> Result<*mut c_char, c_i
         _ => return Err(ffi::PAM_CONV_ERR),
     };
     let wants_answer = matches!(step, AuthStep::Prompt { .. });
-    let reply = port.ask(step).ok_or(ffi::PAM_CONV_ERR)?;
+    let reply = port.ask(step).ok_or(ABANDONED)?;
     if !wants_answer {
         return Ok(ptr::null_mut());
     }
@@ -425,6 +434,31 @@ mod tests {
         pam.begin("root").unwrap();
         pam.cancel().unwrap();
         assert!(matches!(pam.respond(None), Err(AuthError::OutOfOrder)));
+    }
+
+    #[test]
+    fn abandoning_a_conversation_is_not_a_failed_attempt() {
+        let (mut pam, dir) = password_backend();
+        // Like `pam_faillock`, the second module only runs after a failure.
+        let (service, tally) = (dir.path().join("test"), dir.path().join("tally"));
+        let stack = fs::read_to_string(&service).unwrap();
+        let stack = stack.replace("required", "[success=done default=ignore]");
+        let script = dir.path().join("count");
+        fs::write(&script, format!("#!/bin/sh\necho >>{}\n", tally.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let count = format!("auth required pam_exec.so quiet {}\n", script.display());
+        fs::write(&service, stack + &count + "auth required pam_deny.so\n").unwrap();
+
+        assert!(is_password_prompt(&pam.begin("root").unwrap()));
+        assert!(is_password_prompt(&pam.begin("root").unwrap()));
+        pam.cancel().unwrap();
+        thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!tally.exists());
+
+        pam.begin("root").unwrap();
+        let step = pam.respond(secret("wrong")).unwrap();
+        assert!(matches!(step, AuthStep::Denied { .. }), "{step:?}");
+        assert_eq!(fs::read_to_string(&tally).unwrap(), "\n");
     }
 
     #[test]
