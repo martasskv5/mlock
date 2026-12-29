@@ -1,12 +1,13 @@
-//! End-to-end check of `ext-session-lock-v1` inside a nested compositor.
+//! End-to-end checks inside a nested compositor, driven by a virtual keyboard.
 //!
-//! Locks the compositor, types a wrong and then the right password
-//! through a virtual keyboard, and exits once unlocked. It refuses to run against a real
-//! session. PAM is not involved. See `scripts/nested-lock-test.sh`.
+//! `lock` locks the compositor, `greeter` logs in through a mock greetd. Both type a wrong and
+//! then the right password. Neither runs against a real session, PAM or greetd; see
+//! `scripts/nested-test.sh`.
 
-use std::{path::Path, thread, time::Duration};
+use std::{os::unix::net::UnixListener, path::Path, thread, time::Duration};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
+use greetd_ipc::{AuthMessageType, ErrorType, Request, Response, codec::SyncCodec};
 use mlock::cli::Mode;
 use mlock_auth::{AuthBackend, AuthError};
 use mlock_core::{AuthStep, Config, PromptKind, Secret};
@@ -76,22 +77,24 @@ fn main() -> Result<()> {
             && !display.is_empty()
             && !display.contains('/')
             && std::env::var_os("WAYLAND_SOCKET").is_none(),
-        "refusing to lock `{display}` in `{runtime}`: use scripts/nested-lock-test.sh"
+        "refusing to lock `{display}` in `{runtime}`: use scripts/nested-test.sh"
     );
 
     // Exits with an error instead of leaving a stuck test behind.
     thread::spawn(|| {
         thread::sleep(Duration::from_secs(30));
-        eprintln!("timed out while locked");
+        eprintln!("timed out ");
         std::process::exit(1);
     });
-    let mut typist = Typist::connect()?;
-    let typist = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(1500));
-        typist.type_line("ab")?;
-        thread::sleep(Duration::from_millis(1500));
-        typist.type_line(PASSWORD)
-    });
+    match std::env::args().nth(1).as_deref() {
+        Some("lock") => lock(),
+        Some("greeter") => greeter(),
+        _ => bail!("usage: nested_e2e lock|greeter"),
+    }
+}
+
+fn lock() -> Result<()> {
+    let typist = Typist::spawn(&["ab", PASSWORD])?;
     mlock::run(
         Mode::Lock,
         Config::default(),
@@ -100,6 +103,59 @@ fn main() -> Result<()> {
     )?;
     println!("unlocked cleanly");
     typist.join().expect("the typist panicked")
+}
+
+fn greeter() -> Result<()> {
+    let socket = Path::new(&std::env::var("XDG_RUNTIME_DIR")?).join("greetd.sock");
+    let listener = UnixListener::bind(&socket)?;
+    let server = thread::spawn(move || mock_greetd(&listener));
+    // The username comes first, because the default config names no user.
+    let typist = Typist::spawn(&["cab", "ab", PASSWORD])?;
+    // SAFETY: the other threads do not touch the environment.
+    unsafe { std::env::set_var("GREETD_SOCK", &socket) };
+    mlock::start(Mode::Greeter, Path::new("/nonexistent"))?;
+    server.join().expect("the mock greetd panicked")?;
+    println!("session started");
+    typist.join().expect("the typist panicked")
+}
+
+/// Serves one greeter: refuses the first password, accepts `PASSWORD`, expects a session start.
+fn mock_greetd(listener: &UnixListener) -> Result<()> {
+    let (mut stream, _) = listener.accept()?;
+    let mut denied = false;
+    loop {
+        let request = Request::read_from(&mut stream)?;
+        println!("greetd got {request:?}");
+        let response = match request {
+            Request::CreateSession { username } => {
+                ensure!(username == "cab", "unexpected user {username}");
+                Response::AuthMessage {
+                    auth_message_type: AuthMessageType::Secret,
+                    auth_message: "Password: ".into(),
+                }
+            }
+            Request::PostAuthMessageResponse { response }
+                if response.as_deref() == Some(PASSWORD) =>
+            {
+                Response::Success
+            }
+            Request::PostAuthMessageResponse { .. } => {
+                denied = true;
+                Response::Error {
+                    error_type: ErrorType::AuthError,
+                    description: "AUTH_ERR".into(),
+                }
+            }
+            Request::CancelSession => Response::Success,
+            Request::StartSession { cmd, .. } => {
+                Response::Success.write_to(&mut stream)?;
+                ensure!(denied, "the wrong password was never sent");
+                ensure!(cmd == Config::default().greeter.command, "wrong command");
+                return Ok(());
+            }
+        };
+        response.write_to(&mut stream)?;
+    }
 }
 
 /// A virtual keyboard whose evdev codes 1, 2, 3 type `abc` and 4 is Enter.
@@ -126,6 +182,18 @@ impl Typist {
         );
         queue.roundtrip(&mut Client)?;
         Ok(Self { queue, keyboard })
+    }
+
+    /// Types `lines` one after another, leaving time for the UI to appear and react.
+    fn spawn(lines: &'static [&'static str]) -> Result<thread::JoinHandle<Result<()>>> {
+        let mut typist = Self::connect()?;
+        Ok(thread::spawn(move || {
+            for line in lines {
+                thread::sleep(Duration::from_millis(1500));
+                typist.type_line(line)?;
+            }
+            Ok(())
+        }))
     }
 
     fn type_line(&mut self, text: &str) -> Result<()> {

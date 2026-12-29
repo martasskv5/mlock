@@ -13,8 +13,9 @@ cargo run --release -- --preview greeter   # the greeter in a window
 The preview locks nothing and never talks to PAM or greetd. Its password is `mlock`; anything else
 shows the error state. Style it with `--config PATH`.
 
-`scripts/nested-lock-test.sh` checks real locking and unlocking inside a nested niri window that
-has no access to your session.
+`scripts/nested-test.sh lock` checks real locking and unlocking, and `scripts/nested-test.sh greeter`
+a login through a mock greetd. Both run inside a nested Hyprland window (append `niri` to use niri)
+that has no access to your session.
 
 ## Install
 
@@ -52,7 +53,7 @@ If you cannot unlock, switch to the TTY:
 Do this only after the preview and `mlock --lock` work for you.
 
 ```sh
-sudo pacman -S greetd cage
+sudo pacman -S --needed greetd cage
 ```
 
 `/etc/greetd/config.toml`:

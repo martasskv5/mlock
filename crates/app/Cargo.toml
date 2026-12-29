@@ -14,3 +14,6 @@ mlock-core.workspace = true
 mlock-render.workspace = true
 smithay-client-toolkit.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+greetd_ipc.workspace = true

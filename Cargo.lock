@@ -736,6 +736,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "greetd_ipc",
  "libc",
  "log",
  "mlock-auth",
