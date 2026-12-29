@@ -7,6 +7,7 @@ url=https://github.com/martasskv5/mlock
 license=(GPL-3.0-or-later)
 depends=(glibc libgcc libxkbcommon pam vulkan-driver vulkan-icd-loader wayland)
 makedepends=(cargo)
+options=(!debug)
 optdepends=('ffmpeg: video backgrounds'
             'greetd: use it as the login screen'
             'cage: runs the login screen'

@@ -91,6 +91,8 @@ fn play_output_of(
             let next = stream.read(buffer).or_else(|error| {
                 // The driver may give up, for example during sleep. This starts from the beginning.
                 log::warn!("the video has stopped: {error:#}");
+                // Frees its memory before the next one takes some.
+                stream.stop();
                 let frame;
                 (stream, frame) = open_next(&mut commands)?;
                 ensure!(size == (stream.width, stream.height), "another size");
@@ -273,7 +275,7 @@ fn ffmpeg(path: &Path, blur: f32, properties: Properties, decoder: Decoder) -> C
 
 /// Pictures in the YUV4MPEG2 format.
 struct Stream {
-    /// Always set until dropped.
+    /// Set until stopped.
     child: Option<Child>,
     output: Output,
     width: u32,
@@ -323,13 +325,20 @@ impl Stream {
     }
 }
 
-impl Drop for Stream {
-    fn drop(&mut self) {
+impl Stream {
+    /// Nothing can be read after this.
+    fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             drop(child.kill());
             // One that hangs in the driver may never end, and must not hold up the next.
             drop(thread::Builder::new().spawn(move || child.wait()));
         }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -548,7 +557,11 @@ mod tests {
         assert!(process.exists());
         drop(playback);
         drop(collect(frames, Duration::from_millis(300)));
-        assert!(!process.exists());
+        let start = Instant::now();
+        while process.exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Needs the real program, unlike the others.

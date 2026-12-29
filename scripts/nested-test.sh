@@ -15,7 +15,8 @@ binary=$PWD/target/debug/examples/nested_e2e
 dir=$(mktemp -d /tmp/mlk.XXXX)
 chmod 700 "$dir"
 parents=
-trap 'for pid in $parents; do kill "$pid" || true; done; rm -rf "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+trap 'for pid in $parents; do kill "$pid" || true; done; wait; rm -rf "$dir"' EXIT
 # An invisible parent: a desktop may slow windows that are off-screen down to one frame per second, and
 # shortcuts pressed while the window has focus would mix with what the test types.
 XDG_RUNTIME_DIR=$dir weston --backend=headless --renderer=gl --refresh-rate=60000 \
@@ -27,6 +28,7 @@ wait_for() {
         sleep 0.1
     done
     echo "FAILED: no $1" >&2
+    tail -n 20 "$dir/weston" "$dir/n/log" >&2 || true
     exit 1
 }
 wait_for "$dir/parent"
