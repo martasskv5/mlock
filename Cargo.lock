@@ -836,7 +836,10 @@ dependencies = [
  "mlock-auth",
  "mlock-core",
  "mlock-render",
+ "serde",
  "smithay-client-toolkit",
+ "tempfile",
+ "toml",
  "xkbcommon",
  "zeroize",
 ]

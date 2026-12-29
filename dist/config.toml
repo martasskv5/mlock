@@ -59,7 +59,8 @@ pam_service = "mlock"
 power_actions = ["suspend"]
 
 [greeter]
-# default_user = "alice"   # skips the username prompt
+# Preselected until somebody has logged in, after that the last user is
+# default_user = "alice"
 # Started unless another session is picked in the settings popover
 command = ["start-hyprland"]
 # Put in front of X11 session commands

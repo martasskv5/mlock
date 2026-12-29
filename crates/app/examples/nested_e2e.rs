@@ -102,8 +102,9 @@ fn main() -> Result<()> {
     let config = PathBuf::from(std::env::args().nth(2).unwrap_or_default());
     match std::env::args().nth(1).as_deref() {
         Some("lock") => lock(&config),
-        Some("greeter") => greeter(&config),
-        _ => bail!("usage: nested_e2e lock|greeter [CONFIG]"),
+        Some("greeter") => greeter(&config, false),
+        Some("relogin") => greeter(&config, true),
+        _ => bail!("usage: nested_e2e lock|greeter|relogin [CONFIG]"),
     }
 }
 
@@ -123,13 +124,18 @@ fn lock(config: &Path) -> Result<()> {
     typist.join().expect("the typist panicked")
 }
 
-fn greeter(config: &Path) -> Result<()> {
+/// With `is_second`, expects what an earlier run chose and types nothing but the password.
+fn greeter(config: &Path, is_second: bool) -> Result<()> {
     let socket = Path::new(&std::env::var("XDG_RUNTIME_DIR")?).join("greetd.sock");
     let listener = UnixListener::bind(&socket)?;
-    let server = thread::spawn(move || mock_greetd(&listener));
-    // The username comes first, because the default config names no user. Then the popover picks
-    // the first listed user and the last session.
-    let typist = Typist::spawn(&["cab\n", ",", "v\n", "^\n", "!", "ab\n", "abc\n"])?;
+    let server = thread::spawn(move || mock_greetd(&listener, is_second));
+    // The first listed user is preselected. Escape asks for a name instead. Then the popover picks
+    // the first listed user again and the last session.
+    let typist = Typist::spawn(if is_second {
+        &["ab\n", "abc\n"]
+    } else {
+        &["!", "cab\n", ",", "v\n", "^\n", "!", "ab\n", "abc\n"]
+    })?;
     // SAFETY: the other threads do not touch the environment.
     unsafe { std::env::set_var("GREETD_SOCK", &socket) };
     mlock::start(Mode::Greeter, config)?;
@@ -139,11 +145,17 @@ fn greeter(config: &Path) -> Result<()> {
 }
 
 /// Serves one greeter: refuses the first password, accepts `PASSWORD`, expects a session start.
-fn mock_greetd(listener: &UnixListener) -> Result<()> {
+fn mock_greetd(listener: &UnixListener, is_second: bool) -> Result<()> {
     let (mut stream, _) = listener.accept()?;
     let mut denied = false;
-    let mut users = vec!["cab".to_owned()];
-    users.extend(accounts::load().first().map(|user| user.name.clone()));
+    let listed = accounts::load().first().map(|user| user.name.clone());
+    let users: Vec<_> = listed
+        .clone()
+        .into_iter()
+        .chain(["cab".to_owned()])
+        .chain(listed)
+        .skip(if is_second { 2 } else { 0 })
+        .collect();
     let mut created = Vec::new();
     loop {
         let request = Request::read_from(&mut stream)?;
@@ -312,16 +324,20 @@ fn keymap() -> Result<std::fs::File> {
         .create_new(true)
         .open(&path)?;
     std::fs::remove_file(&path)?;
-    file.write_all(
-        b"xkb_keymap {
-xkb_keycodes { minimum = 8; maximum = 255; <A> = 9; <B> = 10; <C> = 11; <RET> = 12;
-    <COM> = 13; <UP> = 14; <DOWN> = 15; <ESC> = 16; };
-xkb_types { include \"complete\" };
-xkb_compatibility { include \"complete\" };
-xkb_symbols { key <A> { [a] }; key <B> { [b] }; key <C> { [c] }; key <RET> { [Return] };
-    key <COM> { [comma] }; key <UP> { [Up] }; key <DOWN> { [Down] }; key <ESC> { [Escape] }; };
-};\0",
-    )?;
+    // Named after the process, because niri does not announce the keymap of a virtual keyboard to a
+    // new client if an earlier virtual keyboard had the same one.
+    let id = std::process::id();
+    let keymap = format!(
+        "xkb_keymap {{
+xkb_keycodes {{ minimum = 8; maximum = 255; <A> = 9; <B> = 10; <C> = 11; <RET> = 12;
+    <COM> = 13; <UP> = 14; <DOWN> = 15; <ESC> = 16; }};
+xkb_types {{ include \"complete\" }};
+xkb_compatibility {{ include \"complete\" }};
+xkb_symbols {{ name[1] = \"mlock test {id}\"; key <A> {{ [a] }}; key <B> {{ [b] }}; key <C> {{ [c] }}; key <RET> {{ [Return] }};
+    key <COM> {{ [comma] }}; key <UP> {{ [Up] }}; key <DOWN> {{ [Down] }}; key <ESC> {{ [Escape] }}; }};
+}};\0"
+    );
+    file.write_all(keymap.as_bytes())?;
     Ok(file)
 }
 

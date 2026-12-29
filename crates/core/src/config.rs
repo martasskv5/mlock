@@ -229,7 +229,7 @@ impl Default for LockConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GreeterConfig {
-    /// Skips the username prompt when set.
+    /// Preselected until somebody has logged in; without it the first listed user is.
     pub default_user: Option<String>,
     /// Session command started after a successful login, unless another session is picked in the
     /// settings popover.

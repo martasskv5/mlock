@@ -66,13 +66,17 @@ cat >"$dir/run.sh" <<EOF
 $prepare
 status=0
 RUST_LOG=mlock=info WAYLAND_DEBUG=client "$binary" $scenario "\$MLOCK_TEST_CONFIG" >"$dir/out" 2>"$dir/wire" || status=\$?
+if [ $scenario = greeter ] && [ \$status = 0 ]; then
+    rm "$dir/greetd.sock"
+    "$binary" relogin "\$MLOCK_TEST_CONFIG" >>"$dir/out" 2>>"$dir/wire" || status=\$?
+fi
 echo "\$status" >"$dir/status"
 $quit
 EOF
 chmod +x "$dir/run.sh"
 
 env -u DISPLAY -u NIRI_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
-    -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$dir" WAYLAND_DISPLAY="$parent" \
+    -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$dir" XDG_STATE_HOME="$dir/state" WAYLAND_DISPLAY="$parent" \
     timeout 50 "$compositor" -c "$config" >"$dir/log" 2>&1 || true
 
 cat "$dir/out" 2>/dev/null || true
@@ -84,6 +88,11 @@ if [ "$(cat "$dir/status" 2>/dev/null)" != 0 ]; then
 fi
 
 grep "chose " "$dir/wire" || { echo "FAILED: the popover did nothing"; exit 1; }
+
+expected="choice = "
+[ "$scenario" = greeter ] && expected="user = "
+cat "$dir/state/mlock/state.toml"
+grep -q "$expected" "$dir/state/mlock/state.toml" || { echo "FAILED: the choice was not saved"; exit 1; }
 
 if [ "$scenario" != lock ]; then
     echo "PASSED $scenario on $compositor"

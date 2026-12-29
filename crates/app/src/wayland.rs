@@ -65,6 +65,7 @@ use crate::{
     backdrop,
     cli::Mode,
     controls::{self, LayoutSwitcher, Preset},
+    saved::{Override, Saved, background_key},
     sessions::{self, Launch},
     worker::{self, Reply, Request, Requests},
 };
@@ -87,14 +88,34 @@ pub fn run(
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let (requests, replies) = worker::spawn(backend)?;
     let (backdrop_requests, backdrops) = backdrop::spawn()?;
-    if config.background.kind != BackgroundKind::Color {
-        backdrop_requests.send(config.background.clone())?;
-    }
     let (notices, notices_rx) = channel::channel();
     let capabilities = mode.capabilities();
     let (state, first_action) = UiState::new(capabilities, username);
-    let (launches, launch) = sessions::load(&config.greeter);
-    let (presets, preset) = controls::presets(&config.background);
+    let saved = Saved::load(mode);
+    let (launches, mut launch) = sessions::load(&config.greeter);
+    if let Some(command) = saved
+        .session
+        .as_ref()
+        .and_then(|s| s.get(&config.greeter.command))
+        && let Some(index) = launches.iter().position(|l| l.command == *command)
+    {
+        launch = index;
+    }
+    let (presets, mut preset) = controls::presets(&config.background);
+    if let Some(key) = saved
+        .background
+        .as_ref()
+        .and_then(|b| b.get(&background_key(&config.background)))
+        && let Some(index) = presets
+            .iter()
+            .position(|p| background_key(&p.config) == *key)
+    {
+        preset = index;
+    }
+    let background = &presets[preset].config;
+    if background.kind != BackgroundKind::Color {
+        backdrop_requests.send(background.clone())?;
+    }
     let mut menu = Menu::new(controls::sections(
         capabilities,
         &config,
@@ -119,6 +140,7 @@ pub fn run(
         launches,
         launch,
         presets,
+        saved,
         backdrop_requests,
         notices,
         layout_switcher: LayoutSwitcher::detect(),
@@ -278,6 +300,7 @@ struct App {
     launches: Vec<Launch>,
     launch: usize,
     presets: Vec<Preset>,
+    saved: Saved,
     backdrop_requests: std::sync::mpsc::Sender<BackgroundConfig>,
     notices: channel::Sender<String>,
     layout_switcher: Option<LayoutSwitcher>,
@@ -310,7 +333,10 @@ impl App {
                 let action = self.state.apply(step);
                 self.perform(action);
             }
-            Reply::SessionStarted => self.exit = Some(Ok(())),
+            Reply::SessionStarted => {
+                self.remember_login();
+                self.exit = Some(Ok(()));
+            }
             Reply::Failed(message) => self.state.fail(&message),
         }
         self.menu.select_user(self.state.chosen_user());
@@ -334,6 +360,15 @@ impl App {
         };
         if self.requests.send(request).is_err() {
             self.state.fail("The authentication thread stopped");
+        }
+    }
+
+    fn remember_login(&mut self) {
+        self.saved.user = self.state.username().map(Into::into);
+        let command = &self.launches[self.launch].command;
+        self.saved.session = Override::new(command, &self.config.greeter.command);
+        if let Err(error) = self.saved.store(self.mode) {
+            log::warn!("cannot remember the login: {error}");
         }
     }
 
@@ -613,6 +648,14 @@ impl App {
                 let config = self.presets[index].config.clone();
                 if self.backdrop_requests.send(config).is_err() {
                     self.state.notify("The background cannot be changed");
+                }
+                self.saved.background = Override::new(
+                    &background_key(&self.presets[index].config),
+                    &background_key(&self.config.background),
+                );
+                if let Err(error) = self.saved.store(self.mode) {
+                    log::error!("cannot save the background: {error}");
+                    self.state.notify("The background cannot be saved");
                 }
             }
             // Stands in for real changes to the system.

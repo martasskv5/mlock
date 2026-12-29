@@ -12,9 +12,12 @@ log.workspace = true
 mlock-auth.workspace = true
 mlock-core.workspace = true
 mlock-render.workspace = true
+serde.workspace = true
 smithay-client-toolkit.workspace = true
+toml.workspace = true
 xkbcommon.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 greetd_ipc.workspace = true
+tempfile.workspace = true

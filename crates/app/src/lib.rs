@@ -4,6 +4,7 @@ mod backdrop;
 pub mod cli;
 mod controls;
 mod preview;
+mod saved;
 mod sessions;
 mod wayland;
 mod wiping_alloc;
@@ -13,9 +14,10 @@ use std::{ffi::CStr, io, mem::MaybeUninit, path::Path, ptr};
 
 use anyhow::{Context, Result, bail};
 use mlock_auth::{AuthBackend, GreetdBackend, PamBackend};
-use mlock_core::{Config, SessionCapabilities};
+use mlock_core::{Config, SessionCapabilities, accounts};
 
 use cli::Mode;
+use saved::Saved;
 
 /// Runs `mode` with its real backend.
 pub fn start(mode: Mode, config_path: &Path) -> Result<()> {
@@ -40,18 +42,28 @@ pub fn start(mode: Mode, config_path: &Path) -> Result<()> {
                 .context("GREETD_SOCK is not set; --greeter must be started by greetd")?;
             let backend = GreetdBackend::connect(Path::new(&socket))
                 .with_context(|| format!("cannot connect to greetd at {socket:?}"))?;
-            (Box::new(backend), config.greeter.default_user.clone())
+            (Box::new(backend), greeter_user(mode, &config))
         }
         Mode::Preview(capabilities) => {
             let username = if capabilities == SessionCapabilities::LOCK {
                 Some(current_user()?)
             } else {
-                config.greeter.default_user.clone()
+                greeter_user(mode, &config)
             };
             (Box::new(preview::PreviewBackend), username)
         }
     };
     run(mode, config, backend, username)
+}
+
+/// Who most likely wants to log in: the last user, the configured one, or the first listed.
+fn greeter_user(mode: Mode, config: &Config) -> Option<String> {
+    let mut users = accounts::load().into_iter().map(|user| user.name);
+    let last = Saved::load(mode).user;
+    // The account may be gone by now.
+    last.filter(|last| users.clone().any(|user| user == *last))
+        .or_else(|| config.greeter.default_user.clone())
+        .or_else(|| users.next())
 }
 
 /// Runs `mode` with a caller-supplied backend and returns after the unlock or session start.
