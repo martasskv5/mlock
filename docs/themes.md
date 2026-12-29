@@ -103,6 +103,16 @@ command = ["sh", "-c", "echo $(cat /sys/class/power_supply/BAT0/capacity) %"]
 interval = 60
 ```
 
+## Show what is playing
+
+```toml
+[widgets.music]
+visible = true
+```
+
+This adds a card with the cover, the title, the progress and buttons at the bottom of the lockscreen. See
+its [options](configuration.md#widgetsmusic) for the place, the colours and the players.
+
 ## Animate it
 
 Every widget has an `enter` animation. With delays, one follows the other:
@@ -177,6 +187,14 @@ A password field that is a small pill with a lock until you type:
 anchor = "top"
 offset = [0, 42]
 idle_width = 52
+```
+
+The blurred desktop instead of a wallpaper:
+
+```toml
+[background]
+desktop = true
+blur = 60
 ```
 
 [pixie.toml](../dist/themes/pixie.toml) and [glass.toml](../dist/themes/glass.toml) put these together.

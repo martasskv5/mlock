@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use mlock_core::Scene;
 
+use crate::images::upload;
 use crate::shaders;
-use crate::wallpaper::{HEIGHT, WIDTH};
+use crate::wallpaper::Picture;
 use crate::{Backdrop, RenderError};
 
 const WRAPPER: &str = r#"
@@ -73,10 +74,8 @@ struct ActiveBackdrop {
 }
 
 enum ActiveKind {
-    Image {
-        bind_group: wgpu::BindGroup,
-        _texture: wgpu::Texture,
-    },
+    /// At least one.
+    Images(Vec<wgpu::BindGroup>),
     Shader {
         module: wgpu::ShaderModule,
         bind_group: wgpu::BindGroup,
@@ -204,8 +203,8 @@ impl BackdropRenderer {
         self.active = None;
         match backdrop {
             Backdrop::None => Ok(()),
-            Backdrop::Image(wallpaper) => {
-                let active = self.create_image(device, queue, wallpaper)?;
+            Backdrop::Images(pictures) => {
+                let active = self.create_images(device, queue, &pictures)?;
                 self.active = Some(active);
                 Ok(())
             }
@@ -253,57 +252,17 @@ impl BackdropRenderer {
         })
     }
 
-    fn create_image(
+    fn create_images(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        wallpaper: crate::wallpaper::Wallpaper,
+        pictures: &[Picture],
     ) -> Result<ActiveBackdrop, RenderError> {
-        let crate::wallpaper::Wallpaper { rgba } = wallpaper;
-        let expected = (WIDTH as usize) * (HEIGHT as usize) * 4;
-        if rgba.len() != expected {
-            return Err(RenderError::Backdrop(format!(
-                "wallpaper must be {WIDTH}x{HEIGHT} RGBA ({expected} bytes), got {} bytes",
-                rgba.len()
-            )));
+        if pictures.is_empty() || !pictures.iter().all(Picture::is_valid) {
+            return Err(RenderError::Backdrop(
+                "an image does not have the size it claims".into(),
+            ));
         }
-
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("mlock backdrop image"),
-            size: wgpu::Extent3d {
-                width: WIDTH,
-                height: HEIGHT,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(WIDTH * 4),
-                rows_per_image: Some(HEIGHT),
-            },
-            wgpu::Extent3d {
-                width: WIDTH,
-                height: HEIGHT,
-                depth_or_array_layers: 1,
-            },
-        );
-        drop(rgba);
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("mlock backdrop sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -313,28 +272,31 @@ impl BackdropRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("mlock backdrop image bind group"),
-            layout: &self.image_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.uniform_buffer,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(UNIFORM_SIZE),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let bind = |picture| {
+            let view = upload(device, queue, "mlock backdrop image", picture);
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mlock backdrop image bind group"),
+                layout: &self.image_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.uniform_buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(UNIFORM_SIZE),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
 
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let pipeline = build_pipeline(
@@ -350,10 +312,7 @@ impl BackdropRenderer {
         let mut pipelines = HashMap::new();
         pipelines.insert(format, pipeline);
         Ok(ActiveBackdrop {
-            kind: ActiveKind::Image {
-                bind_group,
-                _texture: texture,
-            },
+            kind: ActiveKind::Images(pictures.iter().map(bind).collect()),
             pipelines,
         })
     }
@@ -379,7 +338,7 @@ impl BackdropRenderer {
         }
         let result = match self.active.as_ref() {
             Some(active) => match &active.kind {
-                ActiveKind::Image { .. } => build_pipeline(
+                ActiveKind::Images(_) => build_pipeline(
                     device,
                     &self.image_shader,
                     &self.image_pipeline_layout,
@@ -413,7 +372,13 @@ impl BackdropRenderer {
         }
     }
 
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, format: wgpu::TextureFormat) {
+    /// `image` picks one of several; the first if there is no such one.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        format: wgpu::TextureFormat,
+        image: usize,
+    ) {
         let Some(active) = self.active.as_ref() else {
             return;
         };
@@ -421,9 +386,8 @@ impl BackdropRenderer {
             return;
         };
         let bind_group = match &active.kind {
-            ActiveKind::Image { bind_group, .. } | ActiveKind::Shader { bind_group, .. } => {
-                bind_group
-            }
+            ActiveKind::Images(images) => images.get(image).unwrap_or(&images[0]),
+            ActiveKind::Shader { bind_group, .. } => bind_group,
         };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, Some(bind_group), &[]);

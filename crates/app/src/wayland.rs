@@ -8,12 +8,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use mlock_auth::AuthBackend;
+use mlock_auth::{AuthBackend, faillock};
 use mlock_core::{
-    Action, Animation, Config, Key, SessionCapabilities, UiState,
+    Action, Animation, AuthStep, Config, Key, SessionCapabilities, UiState,
     config::BackgroundConfig,
-    layout::{LiveTexts, build_scene},
+    layout::{LiveTexts, build_scene, image_key},
     menu::{Choice, Menu, Target},
+    music::{Button, COVER, COVER_SIZE},
 };
 use mlock_render::{Backdrop, FrameOutcome, OutputSurface, Renderer, rwh};
 use smithay_client_toolkit::{
@@ -63,10 +64,12 @@ use smithay_client_toolkit::{
 use zeroize::Zeroize;
 
 use crate::{
-    backdrop,
+    backdrop, capture,
     cli::Mode,
     controls::{self, LayoutSwitcher, Preset},
-    labels,
+    images::{self, Loaded as LoadedImage},
+    labels, music,
+    ready::Ready,
     saved::{Override, Saved, background_key},
     sessions::{self, Launch},
     worker::{self, Reply, Request, Requests},
@@ -81,6 +84,7 @@ pub fn run(
     config: Config,
     backend: Box<dyn AuthBackend>,
     username: Option<String>,
+    ready: Option<Ready>,
 ) -> Result<()> {
     // Everything that can fail does so before the session is locked.
     let renderer = Renderer::new()?;
@@ -89,10 +93,25 @@ pub fn run(
     let qh = queue.handle();
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let (requests, replies) = worker::spawn(backend)?;
-    let (backdrop_requests, backdrops) = backdrop::spawn()?;
+    // The greeter has no desktop to show.
+    let desktop = if config.background.desktop && mode != Mode::Greeter {
+        capture::desktop()
+    } else {
+        Vec::new()
+    };
+    let (backdrop_requests, backdrops) = backdrop::spawn(desktop)?;
     let (notices, notices_rx) = channel::channel();
     let (outputs, outputs_rx) = channel::channel();
     labels::spawn(&config.widgets.labels, &outputs)?;
+    let (loaded_images, images_rx) = channel::channel();
+    images::spawn(&config.widgets, &loaded_images)?;
+    let (tracks, tracks_rx) = channel::channel();
+    let shows_music = config.widgets.music.visible && mode != Mode::Greeter;
+    if shows_music {
+        music::spawn(&config.widgets.music, tracks, notices.clone())?;
+    }
+    let side = COVER_SIZE * config.widgets.scale * config.widgets.music.scale;
+    let covers = images::spawn_covers(side, loaded_images)?;
     let capabilities = mode.capabilities();
     let (state, first_action) = UiState::new(capabilities, username);
     let saved = Saved::load(mode);
@@ -117,7 +136,7 @@ pub fn run(
         preset = index;
     }
     let background = &presets[preset].config;
-    if background.has_image() || background.has_shader() {
+    if background.desktop || background.has_image() || background.has_shader() {
         backdrop_requests.send(background.clone())?;
     }
     let mut menu = Menu::new(controls::sections(
@@ -133,6 +152,9 @@ pub fn run(
         renderer,
         lock: None,
         unlock_when_locked: false,
+        ready,
+        covers,
+        backdrop_outputs: Vec::new(),
         exit: None,
         mode,
         live: LiveTexts::now(&config.widgets, &BTreeMap::new()),
@@ -206,6 +228,20 @@ pub fn run(
         })
         .map_err(|e| anyhow!("{e}"))?;
     handle
+        .insert_source(images_rx, |event, _, app| {
+            if let channel::Event::Msg(image) = event {
+                app.on_image(image);
+            }
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
+        .insert_source(tracks_rx, |event, _, app| {
+            if let channel::Event::Msg(track) = event {
+                app.on_track(track);
+            }
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
         .insert_source(Timer::immediate(), |_, _, app| {
             app.on_tick();
             TimeoutAction::ToDuration(until_next_second())
@@ -230,6 +266,7 @@ pub fn run(
         app.add_window(&qh, &xdg_shell);
     }
     app.report_font_problem();
+    app.update_attempts();
     app.perform(first_action);
 
     WaylandSource::new(conn, queue)
@@ -277,6 +314,10 @@ struct View {
     role: Role,
     /// The output a lock surface belongs to.
     output: Option<WlOutput>,
+    /// Name of that output, like `DP-1`.
+    name: Option<String>,
+    /// The widgets of other outputs are hidden in it.
+    config: Config,
     /// Logical size; `None` until the first configure, before which nothing may be committed.
     size: Option<(u32, u32)>,
     scale: u32,
@@ -295,6 +336,12 @@ struct App {
     lock: Option<SessionLock>,
     /// Authentication finished before the compositor confirmed the lock.
     unlock_when_locked: bool,
+    /// Taken when the session is locked.
+    ready: Option<Ready>,
+    /// Addresses of covers to load.
+    covers: std::sync::mpsc::Sender<String>,
+    /// Which output each image of the backdrop belongs to, if there are several.
+    backdrop_outputs: Vec<String>,
     exit: Option<Result<()>>,
 
     mode: Mode,
@@ -342,8 +389,12 @@ impl App {
         self.advance_animations();
         match reply {
             Reply::Step(step) => {
+                let is_denial = matches!(step, AuthStep::Denied { .. });
                 let action = self.state.apply(step);
                 self.perform(action);
+                if is_denial {
+                    self.update_attempts();
+                }
             }
             Reply::SessionStarted => {
                 self.remember_login();
@@ -353,6 +404,17 @@ impl App {
         }
         self.menu.select_user(self.state.chosen_user());
         self.redraw_all();
+    }
+
+    /// Tells the user how many wrong passwords are left, or how long none is accepted.
+    fn update_attempts(&mut self) {
+        // The greeter may not read what the system remembers about others.
+        if self.mode == Mode::Lock
+            && let Some(username) = self.state.username()
+        {
+            let action = self.state.set_attempts(faillock::attempts(username));
+            self.perform(action);
+        }
     }
 
     fn perform(&mut self, action: Option<Action>) {
@@ -465,7 +527,23 @@ impl App {
             .map_or(1, |info| info.scale_factor.max(1) as u32);
         let surface = self.compositor.create_surface(qh);
         let role = Role::Lock(lock.create_lock_surface(surface, &output, qh));
-        self.views.push(View::new(role, Some(output), scale));
+        self.views
+            .push(View::new(role, Some(output), scale, self.config.clone()));
+        self.assign_widgets();
+    }
+
+    /// Decides anew which output shows which widget.
+    fn assign_widgets(&mut self) {
+        for view in &mut self.views {
+            let info = view.output.as_ref().and_then(|o| self.outputs.info(o));
+            view.name = info.and_then(|info| info.name);
+        }
+        let connected: Vec<_> = self.views.iter().filter_map(|v| v.name.clone()).collect();
+        for view in &mut self.views {
+            let widgets = &self.config.widgets;
+            view.config.widgets = widgets.on_monitor(view.name.as_deref(), &connected);
+            view.needs_redraw = true;
+        }
     }
 
     fn add_window(&mut self, qh: &QueueHandle<Self>, xdg_shell: &XdgShell) {
@@ -481,7 +559,12 @@ impl App {
             window.set_fullscreen(None);
         }
         window.commit();
-        self.views.push(View::new(Role::Window(window), None, 1));
+        self.views.push(View::new(
+            Role::Window(window),
+            None,
+            1,
+            self.config.clone(),
+        ));
     }
 
     fn view_index(&self, surface: &WlSurface) -> Option<usize> {
@@ -507,6 +590,7 @@ impl App {
         let dt = (now - self.last_step).as_secs_f32();
         self.state.step(dt);
         self.menu.step(dt);
+        self.live.music.step(dt);
         self.last_step = now;
     }
 
@@ -525,6 +609,7 @@ impl App {
         if let Some(problem) = loaded.problem {
             self.state.notify(problem);
         }
+        self.backdrop_outputs = loaded.outputs;
         let mut is_shader = matches!(loaded.backdrop, Backdrop::Shader(_));
         // There is nothing to fade in without a backdrop.
         let mut dim = match loaded.backdrop {
@@ -538,6 +623,39 @@ impl App {
             (is_shader, dim) = (false, 1.0);
         }
         self.animation.reveal(is_shader, dim, Instant::now());
+        self.redraw_all();
+    }
+
+    fn on_image(&mut self, image: LoadedImage) {
+        match image {
+            LoadedImage::Widget(name, picture) => {
+                self.renderer.set_image(&image_key(&name), picture.as_ref());
+            }
+            LoadedImage::Cover(address, picture) => {
+                let track = self.live.music.track();
+                if track.is_none_or(|track| track.cover != address) {
+                    return;
+                }
+                self.renderer.set_image(COVER, picture.as_ref());
+                self.live.music.set_has_cover(picture.is_some());
+            }
+        }
+        self.redraw_all();
+    }
+
+    fn on_track(&mut self, track: Option<mlock_core::music::Track>) {
+        let old = self.live.music.track().map(|track| track.cover.clone());
+        let new = track.as_ref().map(|track| track.cover.clone());
+        // Otherwise the fade would skip the time since the last frame.
+        self.advance_animations();
+        if !self.live.music.set_track(track) {
+            return;
+        }
+        if let Some(cover) = new.filter(|new| !new.is_empty() && old.as_ref() != Some(new))
+            && self.covers.send(cover).is_err()
+        {
+            log::error!("cannot load covers any more");
+        }
         self.redraw_all();
     }
 
@@ -570,12 +688,18 @@ impl App {
         );
         view.needs_redraw = false;
         let shows_popover = self.active_surface.as_ref() == Some(view.role.wl_surface());
+        let mut inputs = self.animation.inputs(self.state.typing_energy());
+        let own_image = self
+            .backdrop_outputs
+            .iter()
+            .position(|output| Some(output) == view.name.as_ref());
+        inputs.image = own_image.unwrap_or(0);
         let scene = build_scene(
             &self.state,
             (&self.menu, shows_popover),
-            &self.config,
+            &view.config,
             &self.live,
-            self.animation.inputs(self.state.typing_energy()),
+            inputs,
             width,
             height,
         );
@@ -598,9 +722,12 @@ impl App {
     }
 
     fn on_tick(&mut self) {
-        let live = LiveTexts::now(&self.config.widgets, &self.label_outputs);
-        if live != self.live {
-            self.live = live;
+        let was_locked_out = self.state.is_locked_out();
+        if was_locked_out {
+            self.update_attempts();
+        }
+        let widgets = &self.config.widgets;
+        if self.live.refresh(widgets, &self.label_outputs) || was_locked_out {
             self.redraw_all();
         } else {
             self.flush_redraws();
@@ -739,12 +866,10 @@ impl App {
     }
 
     fn on_pointer(&mut self, pointer: &WlPointer, event: &PointerEvent) {
-        let Some(view) = self
-            .view_index(&event.surface)
-            .map(|index| &self.views[index])
-        else {
+        let Some(index) = self.view_index(&event.surface) else {
             return;
         };
+        let view = &self.views[index];
         let Some((width, height)) = view.size else {
             return;
         };
@@ -757,19 +882,24 @@ impl App {
         let is_active = self.active_surface.as_ref() == Some(&event.surface);
         // Otherwise an animation started below would skip the time since the last frame.
         self.advance_animations();
-        let config = &self.config;
+        let config = &self.views[index].config;
         let target = self.menu.target_at(config, size, is_active, point);
+        let button = (target == Target::Outside && !self.menu.is_open())
+            .then(|| self.live.music.button_at(config, size, point))
+            .flatten();
         let mut changed = false;
         match event.kind {
             PointerEventKind::Motion { .. } => {
-                changed = self.menu.set_hover(target);
-                self.show_cursor(pointer, target);
+                changed = self.menu.set_hover(target) | self.live.music.set_hover(button);
+                self.show_cursor(pointer, target, button.is_some());
                 // An open popover stays where it is until it is asked for elsewhere.
                 if !self.menu.is_visible() {
                     self.active_surface = Some(event.surface.clone());
                 }
             }
-            PointerEventKind::Leave { .. } => changed = self.menu.set_hover(Target::Outside),
+            PointerEventKind::Leave { .. } => {
+                changed = self.menu.set_hover(Target::Outside) | self.live.music.set_hover(None);
+            }
             PointerEventKind::Press {
                 button: LEFT_BUTTON,
                 ..
@@ -788,7 +918,12 @@ impl App {
                         self.choose(choice);
                     }
                     Target::Panel => {}
-                    Target::Outside => self.menu.close(),
+                    Target::Outside => {
+                        self.menu.close();
+                        if let Some(button) = button {
+                            self.control_music(button);
+                        }
+                    }
                 }
             }
             PointerEventKind::Axis { vertical, .. }
@@ -808,9 +943,17 @@ impl App {
         }
     }
 
-    fn show_cursor(&self, pointer: &WlPointer, target: Target) {
+    fn control_music(&self, button: Button) {
+        // The music is not a part of the preview's pretence, so this works there too.
+        if let Some(track) = self.live.music.track() {
+            music::control(button, &track.player, self.notices.clone());
+        }
+    }
+
+    fn show_cursor(&self, pointer: &WlPointer, target: Target, is_on_button: bool) {
         let icon = match target {
             Target::Gear | Target::Item(_) => CursorIcon::Pointer,
+            _ if is_on_button => CursorIcon::Pointer,
             Target::Panel | Target::Outside => CursorIcon::Default,
         };
         for (_, themed) in &self.pointers {
@@ -824,11 +967,13 @@ impl App {
 }
 
 impl View {
-    fn new(role: Role, output: Option<WlOutput>, scale: u32) -> Self {
+    fn new(role: Role, output: Option<WlOutput>, scale: u32, config: Config) -> Self {
         Self {
             swapchain: None,
             role,
             output,
+            name: None,
+            config,
             size: None,
             scale,
             frame_pending: false,
@@ -888,6 +1033,9 @@ fn raw_handles(
 impl SessionLockHandler for App {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         log::info!("session locked");
+        if let Some(ready) = self.ready.take() {
+            ready.tell();
+        }
         if self.unlock_when_locked {
             self.unlock();
         }
@@ -977,6 +1125,7 @@ impl CompositorHandler for App {
             || (self.config.animation.speed > 0.0
                 && self.state.age() * self.config.animation.speed < entrance)
             || self.menu.is_animating()
+            || self.live.music.is_animating()
             || self.animation.is_running(Instant::now());
         if animating {
             self.advance_animations();
@@ -1019,10 +1168,15 @@ impl OutputHandler for App {
         self.add_lock_surface(qh, output);
     }
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.assign_widgets();
+        self.flush_redraws();
+    }
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.views.retain(|v| v.output.as_ref() != Some(&output));
+        self.assign_widgets();
+        self.flush_redraws();
         let active = self.active_surface.take();
         self.active_surface = active.filter(|surface| self.view_index(surface).is_some());
         if self.active_surface.is_none() {

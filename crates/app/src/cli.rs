@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use mlock_core::SessionCapabilities;
 
 pub const HELP: &str = "\
-Usage: mlock <MODE> [--config PATH]
+Usage: mlock <MODE> [OPTIONS]
 
 Modes:
   --lock                    Lock the running Wayland session
@@ -13,6 +13,10 @@ Modes:
 Options:
   --config PATH             Read only PATH instead of /etc/mlock/config.toml
                             and, except in the greeter, ~/.config/mlock/config.toml
+  --daemonize               With --lock: return once the screen is locked, or with an
+                            error if it cannot be, and keep running in the background
+  --ready-fd FD             With --lock: write a newline to this file descriptor once
+                            the screen is locked
   -h, --help                Show this help
   -V, --version             Show the version";
 
@@ -38,19 +42,41 @@ impl Mode {
 pub enum Command {
     Help,
     Version,
-    Run { mode: Mode, config: Option<PathBuf> },
+    Run {
+        mode: Mode,
+        config: Option<PathBuf>,
+        /// Told when the screen is locked.
+        ready_fd: Option<i32>,
+    },
+    /// Locks in the background.
+    Daemonize {
+        config: Option<PathBuf>,
+    },
 }
 
 pub fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut args = args.peekable();
     let mut mode = None;
     let mut config = None;
+    let mut ready_fd = None;
+    let mut daemonize = false;
     while let Some(arg) = args.next() {
         let selected = match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             "--config" => {
                 config = Some(args.next().ok_or("--config needs a path")?.into());
+                continue;
+            }
+            "--daemonize" => {
+                daemonize = true;
+                continue;
+            }
+            "--ready-fd" => {
+                let fd = args.next().and_then(|fd| fd.parse().ok());
+                // The standard streams have other uses.
+                let fd = fd.filter(|fd| *fd > 2);
+                ready_fd = Some(fd.ok_or("--ready-fd needs a number greater than 2")?);
                 continue;
             }
             "--lock" => Mode::Lock,
@@ -67,7 +93,20 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Command, String> {
         }
     }
     let mode = mode.ok_or("choose a mode")?;
-    Ok(Command::Run { mode, config })
+    if mode != Mode::Lock && (daemonize || ready_fd.is_some()) {
+        return Err("--daemonize and --ready-fd need --lock".into());
+    }
+    if daemonize {
+        return match ready_fd {
+            None => Ok(Command::Daemonize { config }),
+            Some(_) => Err("choose either --daemonize or --ready-fd".into()),
+        };
+    }
+    Ok(Command::Run {
+        mode,
+        config,
+        ready_fd,
+    })
 }
 
 #[cfg(test)]
@@ -97,6 +136,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_how_to_report_the_lock() {
+        let run = parse_line("--lock --ready-fd 7").unwrap();
+        assert!(matches!(
+            run,
+            Command::Run {
+                ready_fd: Some(7),
+                ..
+            }
+        ));
+        let daemonize = parse_line("--daemonize --lock --config x").unwrap();
+        let config = Some("x".into());
+        assert_eq!(daemonize, Command::Daemonize { config });
+    }
+
+    #[test]
     fn never_locks_by_accident() {
         for line in [
             "",
@@ -104,6 +158,12 @@ mod tests {
             "--lock --preview",
             "--config --lock",
             "lock",
+            "--daemonize",
+            "--preview --daemonize",
+            "--greeter --ready-fd 3",
+            "--lock --ready-fd 1",
+            "--lock --ready-fd",
+            "--lock --daemonize --ready-fd 3",
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }

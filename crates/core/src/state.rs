@@ -57,6 +57,16 @@ pub struct Message {
     pub text: String,
 }
 
+/// How many wrong passwords the system still accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attempts {
+    /// Nothing counts them.
+    Unlimited,
+    Left(u32),
+    /// Even the right password is refused, for this many seconds if that ends by itself.
+    LockedOut(Option<u64>),
+}
+
 #[derive(Debug)]
 pub struct UiState {
     capabilities: SessionCapabilities,
@@ -64,6 +74,8 @@ pub struct UiState {
     phase: Phase,
     input: SecretBuffer,
     message: Option<Message>,
+    /// Shown instead of `message` while no password is accepted.
+    lockout: Option<Message>,
     /// Whether `message` came from the running conversation rather than an earlier one.
     message_is_current: bool,
     /// Whether the running conversation got an answer from the user.
@@ -101,6 +113,7 @@ impl UiState {
             phase: Phase::Username,
             input: SecretBuffer::new(),
             message: None,
+            lockout: None,
             message_is_current: false,
             answered: false,
             caps_lock: false,
@@ -141,7 +154,7 @@ impl UiState {
     }
 
     pub fn message(&self) -> Option<&Message> {
-        self.message.as_ref()
+        self.lockout.as_ref().or(self.message.as_ref())
     }
 
     pub fn caps_lock(&self) -> bool {
@@ -286,6 +299,41 @@ impl UiState {
         }
         self.username = Some(name.to_owned());
         self.begin()
+    }
+
+    pub fn is_locked_out(&self) -> bool {
+        self.lockout.is_some()
+    }
+
+    /// Tells how many attempts are left. Only ever changes what is shown: whether a password counts
+    /// is up to the backend. Call it after every denial, and again while locked out.
+    pub fn set_attempts(&mut self, attempts: Attempts) -> Option<Action> {
+        if let Attempts::LockedOut(seconds) = attempts {
+            let text = match seconds {
+                Some(s) => format!("Too many attempts. Wait {}:{:02}", s / 60, s % 60),
+                None => "Too many attempts. An administrator has to unlock you".into(),
+            };
+            self.lockout = Some(Message {
+                kind: MessageKind::Error,
+                text,
+            });
+            return None;
+        }
+        if self.lockout.take().is_some() {
+            // What the backend said about it is outdated.
+            self.message = None;
+            self.failed = false;
+            // A conversation that began during the lockout refuses the right password even now.
+            let is_idle = matches!(self.phase, Phase::Prompt { .. } | Phase::Retry);
+            return is_idle.then(|| self.begin())?;
+        }
+        if let (Attempts::Left(left), true, Some(message)) =
+            (attempts, self.failed, &mut self.message)
+        {
+            let attempts = if left == 1 { "attempt" } else { "attempts" };
+            message.text = format!("{}. {left} {attempts} left", message.text);
+        }
+        None
     }
 
     /// Shows an error that does not concern the login.
@@ -566,6 +614,38 @@ mod tests {
         assert!(state.message().is_some());
         state.on_key(Key::Text('y'));
         assert!(state.message().is_none());
+    }
+
+    #[test]
+    fn counts_down_the_attempts_and_the_lockout() {
+        let mut state = locked();
+        state.apply(password_prompt());
+        type_text(&mut state, "no");
+        state.on_key(Key::Enter);
+        state.apply(denied());
+        assert_eq!(state.set_attempts(Attempts::Left(1)), None);
+        assert!(state.message().unwrap().text.ends_with(". 1 attempt left"));
+        state.apply(password_prompt());
+
+        type_text(&mut state, "no");
+        state.on_key(Key::Enter);
+        state.apply(denied());
+        assert_eq!(state.set_attempts(Attempts::LockedOut(Some(599))), None);
+        state.apply(password_prompt());
+        type_text(&mut state, "yes");
+        assert!(state.message().unwrap().text.ends_with("9:59"));
+        // The password is sent all the same, in case the count is wrong.
+        assert!(matches!(state.on_key(Key::Enter), Some(Action::Respond(_))));
+        state.apply(denied());
+        state.set_attempts(Attempts::LockedOut(Some(1)));
+        state.apply(password_prompt());
+        type_text(&mut state, "yes");
+
+        let begin = Some(Action::Begin("ann".into()));
+        assert_eq!(state.set_attempts(Attempts::Left(3)), begin);
+        assert!(state.message().is_none() && !state.is_locked_out());
+        assert_eq!(state.input_len(), 3, "what was typed stays");
+        assert_eq!(state.set_attempts(Attempts::Left(3)), None);
     }
 
     #[test]

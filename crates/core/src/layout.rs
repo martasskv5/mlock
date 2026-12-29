@@ -10,7 +10,8 @@ use crate::{
     config::Config,
     menu::Menu,
     motion::{Enter, Motion},
-    scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
+    music::Music,
+    scene::{BackdropInputs, Color, ImageShape, RectShape, Scene, TextAlign, TextRun},
     state::UiState,
     widgets::{Anchor, Label, TextStyle, TypingIndicator, Widgets},
 };
@@ -19,12 +20,13 @@ use crate::{
 const CHAR_WIDTH: f32 = 0.7;
 
 /// The texts that change by themselves.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone)]
 pub struct LiveTexts {
     pub time: String,
     pub date: String,
     /// By the name of the label.
     pub labels: BTreeMap<String, String>,
+    pub music: Music,
 }
 
 impl LiveTexts {
@@ -43,7 +45,20 @@ impl LiveTexts {
             time: format(&widgets.clock.format),
             date: format(&widgets.date.format),
             labels: widgets.labels.iter().map(label).collect(),
+            music: Music::default(),
         }
+    }
+
+    /// Takes all but the music from [`Self::now`] and returns whether anything changed.
+    pub fn refresh(&mut self, widgets: &Widgets, outputs: &BTreeMap<String, String>) -> bool {
+        let now = Self::now(widgets, outputs);
+        let texts = |live: &Self| (live.time.clone(), live.date.clone(), live.labels.clone());
+        let has_changed = texts(&now) != texts(self);
+        *self = Self {
+            music: std::mem::take(&mut self.music),
+            ..now
+        };
+        has_changed
     }
 }
 
@@ -55,25 +70,31 @@ pub(crate) fn unit(width: f32, height: f32) -> f32 {
 
 /// Where a widget ended up.
 #[derive(Clone, Copy)]
-struct Spot {
+pub(crate) struct Spot {
     /// Horizontal anchor, interpreted by `align`.
-    x: f32,
+    pub x: f32,
     /// Vertical centre.
-    y: f32,
-    align: TextAlign,
-    scale: f32,
+    pub y: f32,
+    pub align: TextAlign,
+    pub scale: f32,
 }
 
-struct Placer {
-    width: f32,
-    height: f32,
-    unit: f32,
+pub(crate) struct Placer {
+    pub width: f32,
+    pub height: f32,
+    pub unit: f32,
 }
 
 impl Placer {
     /// Places a widget that is `size` pixels high after its own scaling. `None` if the anchor is
     /// another widget.
-    fn on_screen(&self, anchor: Anchor, offset: [f32; 2], scale: f32, size: f32) -> Option<Spot> {
+    pub fn on_screen(
+        &self,
+        anchor: Anchor,
+        offset: [f32; 2],
+        scale: f32,
+        size: f32,
+    ) -> Option<Spot> {
         let (column, row) = anchor.on_screen()?;
         Some(Spot {
             x: self.width * column + offset[0] * self.unit,
@@ -152,18 +173,15 @@ pub fn build_scene(
     };
     field_spot.align = TextAlign::Center;
 
-    let place = |style: &TextStyle| match style.anchor {
-        Anchor::Clock => placer.at(clock_spot, style.offset, style.scale),
-        Anchor::Input => placer.at(field_spot, style.offset, style.scale),
+    let place_sized = |anchor, offset, scale, height: f32| match anchor {
+        Anchor::Clock => placer.at(clock_spot, offset, scale),
+        Anchor::Input => placer.at(field_spot, offset, scale),
         screen => placer
-            .on_screen(
-                screen,
-                style.offset,
-                style.scale,
-                style.size * style.scale * unit,
-            )
+            .on_screen(screen, offset, scale, height * scale * unit)
             .unwrap_or(middle),
     };
+    let place =
+        |style: &TextStyle| place_sized(style.anchor, style.offset, style.scale, style.size);
     let motion = |enter: &Enter| {
         let animation = &config.animation;
         if animation.speed <= 0.0 {
@@ -201,6 +219,7 @@ pub fn build_scene(
                 family: widgets.font(style.font).to_owned(),
                 axes: widgets.axes(style.axes),
                 weight: style.weight,
+                max_width: None,
                 color: if style.glass {
                     color
                 } else {
@@ -265,7 +284,7 @@ pub fn build_scene(
         ..field_spot
     };
     // From a small pill with a lock to as wide as what it shows needs.
-    let (expansion, text_presence, width) = if input.idle_width > 0.0 {
+    let (expansion, text_presence, authored_width) = if input.idle_width > 0.0 {
         let length = state.shown_length();
         let dots = input.idle_width + (length - 1.0).max(0.0) * input.dot_spacing;
         let text = length * input.size * CHAR_WIDTH + input.height;
@@ -276,7 +295,7 @@ pub fn build_scene(
     } else {
         (1.0, 1.0, input.width)
     };
-    let field_width = width * field_unit;
+    let field_width = authored_width * field_unit;
     if expansion < 1.0 {
         let color = input.placeholder_color.resolve(colors);
         icons.push(Icon {
@@ -407,6 +426,37 @@ pub fn build_scene(
         rects.push(highlight);
         icons.push(gear);
     }
+    let mut images: Vec<_> = widgets
+        .images
+        .iter()
+        .filter(|(_, image)| image.visible)
+        .map(|(name, image)| {
+            let spot = place_sized(image.anchor, image.offset, image.scale, image.height);
+            let motion = motion(&image.enter);
+            let full = image.scale * unit;
+            let middle = spot.align.left(spot.x, image.width * full) + image.width * full / 2.0;
+            let unit = full * motion.scale;
+            let (width, height) = (image.width * unit, image.height * unit);
+            ImageShape {
+                name: image_key(name),
+                x: middle + motion.offset[0] - width / 2.0,
+                y: spot.y + motion.offset[1] - height / 2.0,
+                width,
+                height,
+                radius: image.radius * unit,
+                border_width: image.border_width * unit,
+                border: image.border_color.resolve(colors),
+                opacity: image.opacity * widgets.opacity * motion.opacity,
+            }
+        })
+        .collect();
+    let motion = motion(&widgets.music.enter);
+    if let Some(card) = live.music.draw(widgets, colors, (width, height), motion) {
+        rects.extend(card.rects);
+        images.extend(card.images);
+        icons.extend(card.icons);
+        texts.extend(card.texts);
+    }
     let overlay = shows_popover
         .then(|| menu.draw_popover(config, (width, height)))
         .flatten();
@@ -416,10 +466,16 @@ pub fn build_scene(
         backdrop,
         glass,
         rects,
+        images,
         icons,
         texts,
         overlay,
     }
+}
+
+/// The name of an image widget among the images of a scene.
+pub fn image_key(widget: &str) -> String {
+    format!("images.{widget}")
 }
 
 /// A soft shadow made of many faint copies of the text, spread like a Gaussian blur.
@@ -513,6 +569,36 @@ mod tests {
             for dot in &scene.rects[1..] {
                 assert!(dot.x >= field.x && dot.x + dot.width <= field.x + field.width);
             }
+        }
+    }
+
+    #[test]
+    fn places_what_is_not_part_of_the_field_on_the_whole_screen() {
+        let state = state_with_input(PromptKind::Secret, "");
+        let mut live = clock();
+        live.music.set_track(Some(crate::music::Track {
+            title: "Song".into(),
+            ..Default::default()
+        }));
+        (0..100).for_each(|_| live.music.step(0.05));
+        let menu = Menu::new(vec![crate::menu::Section {
+            title: "Background".into(),
+            items: vec![crate::menu::Item {
+                label: "Black".into(),
+                choice: crate::menu::Choice::Background(0),
+            }],
+            selected: Some(0),
+        }]);
+        for idle_width in [0, 52] {
+            let config = format!(
+                "animation.speed = 0\n[widgets]\nmusic.visible = true\ninput.idle_width = {idle_width}"
+            );
+            let config = Config::parse(&config, None).unwrap();
+            let backdrop = BackdropInputs::default();
+            let scene = build_scene(&state, (&menu, true), &config, &live, backdrop, 1920, 1080);
+            let icon = |kind| scene.icons.iter().find(|i| i.kind == kind).unwrap();
+            assert!(icon(IconKind::Gear).x > 1800.0);
+            assert!((960.0..1200.0).contains(&icon(IconKind::Play).x));
         }
     }
 

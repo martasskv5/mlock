@@ -2,7 +2,7 @@
 //!
 //! Lengths are pixels on a 1080 pixel high output and scale with the real one.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::Deserialize;
 
@@ -124,6 +124,8 @@ macro_rules! text_widget {
             $(#[$meta])*
             $name {
                 visible: bool = true,
+                /// Outputs that show it; empty for `widgets.monitors`.
+                monitors: Vec<String> = Vec::new(),
                 anchor: Anchor = $anchor,
                 /// Right and down from the anchor.
                 offset: [f32; 2] = $offset,
@@ -227,6 +229,7 @@ config! {
     Input {
         /// Shows the field only from the first typed character on.
         hide_when_empty: bool = false,
+        monitors: Vec<String> = Vec::new(),
         anchor: Anchor = Anchor::Center,
         /// Right and down from the anchor.
         offset: [f32; 2] = [0.0, 130.0],
@@ -263,10 +266,70 @@ config! {
 }
 
 config! {
+    /// A picture: either a file or what a command names.
+    Image {
+        visible: bool = true,
+        monitors: Vec<String> = Vec::new(),
+        anchor: Anchor = Anchor::Center,
+        /// Right and down from the anchor.
+        offset: [f32; 2] = [0.0, 0.0],
+        scale: f32 = 1.0,
+        opacity: f32 = 1.0,
+        path: PathBuf = PathBuf::new(),
+        /// Program and arguments, without a shell; prints a path.
+        command: Vec<String> = Vec::new(),
+        /// Seconds between two runs of the command; 0 runs it once.
+        interval: u32 = 0,
+        /// The image is cropped to this shape.
+        width: f32 = 100.0,
+        height: f32 = 100.0,
+        /// Half the size makes a circle.
+        radius: f32 = 0.0,
+        border_width: f32 = 0.0,
+        border_color: ColorRef = color("muted/35"),
+        enter: Enter = Enter::default(),
+    }
+}
+
+config! {
+    /// What is playing, with buttons to control it.
+    Music {
+        visible: bool = false,
+        monitors: Vec<String> = Vec::new(),
+        anchor: Anchor = Anchor::Bottom,
+        /// Right and down from the anchor.
+        offset: [f32; 2] = [0.0, -40.0],
+        scale: f32 = 1.0,
+        opacity: f32 = 1.0,
+        width: f32 = 500.0,
+        radius: f32 = 10.0,
+        fill: ColorRef = color("field/60"),
+        border_width: f32 = 0.0,
+        border_color: ColorRef = color("muted/35"),
+        /// The parts that can be left out.
+        cover: bool = true,
+        progress: bool = true,
+        controls: bool = true,
+        cover_radius: f32 = 5.0,
+        /// Empty for `widgets.font`.
+        font: String = String::new(),
+        axes: Axes = Axes::default(),
+        /// Of the title and the buttons.
+        color: ColorRef = color("text"),
+        muted_color: ColorRef = color("muted"),
+        progress_color: ColorRef = color("text"),
+        /// Names as listed by `playerctl -l`, the preferred first; empty for any.
+        players: Vec<String> = Vec::new(),
+        enter: Enter = Enter::default(),
+    }
+}
+
+config! {
     /// The gear and its popover.
     Settings {
         /// Hides only the gear; `Ctrl+,` still works.
         visible: bool = true,
+        monitors: Vec<String> = Vec::new(),
         anchor: Corner = Corner::default(),
         /// Distance from both screen edges.
         margin: f32 = 32.0,
@@ -294,6 +357,8 @@ config! {
         font: String = "sans-serif".into(),
         /// Settings of a variable font besides the weight, by the tag of the axis.
         axes: Axes = Axes::default(),
+        /// Names of the outputs that show the widgets, like `DP-1`; empty for all.
+        monitors: Vec<String> = Vec::new(),
         /// Applies on top of each widget's own, and to the offsets.
         scale: f32 = 1.0,
         /// Applies on top of each widget's own.
@@ -306,6 +371,9 @@ config! {
         settings: Settings = Settings::default(),
         /// Additional texts by a name of their own.
         labels: BTreeMap<String, Label> = BTreeMap::new(),
+        /// Pictures by a name of their own.
+        images: BTreeMap<String, Image> = BTreeMap::new(),
+        music: Music = Music::default(),
     }
 }
 
@@ -318,6 +386,36 @@ impl Widgets {
         own.over(&self.axes)
     }
 
+    /// The widgets as the output `name` shows them, with those that belong to others hidden. What is
+    /// only for outputs that are not `connected` shows everywhere, so that unplugging a monitor
+    /// cannot hide the password field.
+    pub fn on_monitor(&self, name: Option<&str>, connected: &[String]) -> Self {
+        let mut widgets = self.clone();
+        let Some(name) = name else { return widgets };
+        let shows = |own: &[String]| {
+            let wanted = if own.is_empty() { &self.monitors } else { own };
+            !wanted.iter().any(|w| connected.contains(w)) || wanted.iter().any(|w| w == name)
+        };
+        let show = |visible: &mut bool, own: &[String]| *visible &= shows(own);
+        show(&mut widgets.clock.visible, &self.clock.monitors);
+        show(&mut widgets.date.visible, &self.date.monitors);
+        show(&mut widgets.username.visible, &self.username.monitors);
+        show(&mut widgets.message.visible, &self.message.monitors);
+        show(&mut widgets.settings.visible, &self.settings.monitors);
+        show(&mut widgets.music.visible, &self.music.monitors);
+        for label in widgets.labels.values_mut() {
+            label.visible &= shows(&label.monitors);
+        }
+        for image in widgets.images.values_mut() {
+            image.visible &= shows(&image.monitors);
+        }
+        // It has no `visible`, because it has to be somewhere.
+        if !shows(&self.input.monitors) {
+            widgets.input.opacity = 0.0;
+        }
+        widgets
+    }
+
     /// Every configured family with the axes set next to it; a font used by several widgets repeats.
     pub fn fonts(&self) -> Vec<(&str, &Axes)> {
         let widgets = [
@@ -328,6 +426,7 @@ impl Widgets {
             (&self.message.font, &self.message.axes),
             (&self.input.font, &self.input.axes),
             (&self.settings.font, &self.settings.axes),
+            (&self.music.font, &self.music.axes),
         ];
         let labels = self.labels.values().map(|label| (&label.font, &label.axes));
         widgets
@@ -345,15 +444,21 @@ impl Widgets {
             ("message", &self.message.enter),
             ("input", &self.input.enter),
             ("settings", &self.settings.enter),
+            ("music", &self.music.enter),
         ];
         let labels = self
             .labels
             .iter()
             .map(|(name, label)| (format!("labels.{name}"), &label.enter));
+        let images = self
+            .images
+            .iter()
+            .map(|(name, image)| (format!("images.{name}"), &image.enter));
         widgets
             .into_iter()
             .map(|(name, enter)| (name.to_owned(), enter))
             .chain(labels)
+            .chain(images)
     }
 
     /// Milliseconds until every widget is at rest, at normal speed.
@@ -392,14 +497,31 @@ impl Widgets {
                 ));
             }
         }
-        for (name, anchor) in [("clock", self.clock.anchor), ("input", self.input.anchor)] {
+        for (name, image) in &self.images {
+            if image.path.as_os_str().is_empty() == image.command.is_empty() {
+                return Err(format!(
+                    "widgets.images.{name} needs either a `path` or a `command`"
+                ));
+            }
+            // The greeter and the lockscreen run in different directories.
+            if image.command.is_empty() && !image.path.is_absolute() {
+                return Err(format!(
+                    "widgets.images.{name}.path must be an absolute path"
+                ));
+            }
+        }
+        for (name, anchor) in [
+            ("clock", self.clock.anchor),
+            ("input", self.input.anchor),
+            ("music", self.music.anchor),
+        ] {
             if anchor.on_screen().is_none() {
                 return Err(format!(
                     "widgets.{name}.anchor must be a place on the screen, not a widget"
                 ));
             }
         }
-        let (input, settings) = (&self.input, &self.settings);
+        let (input, settings, music) = (&self.input, &self.settings, &self.music);
         let texts = [
             ("clock".to_owned(), self.clock.style()),
             ("date".to_owned(), self.date.style()),
@@ -442,6 +564,14 @@ impl Widgets {
                 ("input.weight", input.weight.into(), 100.0, 900.0),
                 ("input.dot_size", input.dot_size, 1.0, 100.0),
                 ("input.dot_spacing", input.dot_spacing, 1.0, 200.0),
+                ("music.offset", music.offset[0], -1e4, 1e4),
+                ("music.offset", music.offset[1], -1e4, 1e4),
+                ("music.scale", music.scale, 0.1, 10.0),
+                ("music.opacity", music.opacity, 0.0, 1.0),
+                ("music.width", music.width, 360.0, 2000.0),
+                ("music.radius", music.radius, 0.0, 200.0),
+                ("music.border_width", music.border_width, 0.0, 50.0),
+                ("music.cover_radius", music.cover_radius, 0.0, 200.0),
                 ("settings.margin", settings.margin, 0.0, 400.0),
                 ("settings.scale", settings.scale, 0.1, 10.0),
                 ("settings.opacity", settings.opacity, 0.0, 1.0),
@@ -450,6 +580,21 @@ impl Widgets {
             ]
             .map(|(name, value, min, max)| (name.to_owned(), value, min, max)),
         );
+        for (name, image) in &self.images {
+            limits.extend(
+                [
+                    ("offset", image.offset[0], -1e4, 1e4),
+                    ("offset", image.offset[1], -1e4, 1e4),
+                    ("scale", image.scale, 0.1, 10.0),
+                    ("opacity", image.opacity, 0.0, 1.0),
+                    ("width", image.width, 1.0, 2000.0),
+                    ("height", image.height, 1.0, 2000.0),
+                    ("radius", image.radius, 0.0, 1000.0),
+                    ("border_width", image.border_width, 0.0, 50.0),
+                ]
+                .map(|(key, value, min, max)| (format!("images.{name}.{key}"), value, min, max)),
+            );
+        }
         for (name, enter) in self.enters() {
             limits.extend([
                 (format!("{name}.enter.delay"), enter.delay as f32, 0.0, 6e4),
@@ -474,5 +619,38 @@ impl Widgets {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Config;
+
+    #[test]
+    fn widgets_show_only_on_their_monitors() {
+        let text = "[widgets]\nmonitors = [\"DP-1\"]\n[widgets.date]\nmonitors = [\"DP-2\"]\n\
+                    [widgets.labels.a]\nformat = \"%H\"\nmonitors = [\"DP-1\", \"DP-2\"]";
+        let widgets = Config::parse(text, None).unwrap().widgets;
+        let shown = |name, connected: &[&str]| {
+            let connected: Vec<_> = connected.iter().map(ToString::to_string).collect();
+            let w = widgets.on_monitor(name, &connected);
+            let input = w.input.opacity > 0.0;
+            (
+                w.clock.visible,
+                input,
+                w.date.visible,
+                w.labels["a"].visible,
+            )
+        };
+        let both = ["DP-1", "DP-2"];
+        assert_eq!(shown(Some("DP-1"), &both), (true, true, false, true));
+        assert_eq!(shown(Some("DP-2"), &both), (false, false, true, true));
+        // Its own monitor is gone.
+        assert_eq!(shown(Some("DP-2"), &["DP-2"]), (true, true, true, true));
+        assert_eq!(
+            shown(Some("HDMI-A-1"), &["HDMI-A-1"]),
+            (true, true, true, true)
+        );
+        assert_eq!(shown(None, &both), (true, true, true, true));
     }
 }

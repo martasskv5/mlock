@@ -1,5 +1,6 @@
 //! Authentication backends: PAM for the lockscreen, greetd for the greeter.
 
+pub mod faillock;
 mod greetd;
 mod pam;
 

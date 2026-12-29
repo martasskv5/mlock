@@ -11,6 +11,7 @@ pub mod config;
 pub mod layout;
 pub mod menu;
 pub mod motion;
+pub mod music;
 pub mod scene;
 pub mod secret;
 pub mod sessions;
@@ -23,8 +24,9 @@ pub use auth::{AuthStep, MessageKind, PromptKind};
 pub use capabilities::SessionCapabilities;
 pub use config::Config;
 pub use scene::{
-    BackdropInputs, Color, GlassText, Icon, IconKind, Overlay, RectShape, Scene, TextAlign, TextRun,
+    BackdropInputs, Color, GlassText, Icon, IconKind, ImageShape, Overlay, RectShape, Scene,
+    TextAlign, TextRun,
 };
 pub use secret::{Secret, SecretBuffer};
 pub use spring::Spring;
-pub use state::{Action, Key, Phase, UiState};
+pub use state::{Action, Attempts, Key, Phase, UiState};

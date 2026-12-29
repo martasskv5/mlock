@@ -28,13 +28,15 @@ pub struct Config {
     pub greeter: GreeterConfig,
 }
 
-/// The first that is set and can be loaded is shown: `image`, `shader`, `colors.background`.
+/// The first that is set and can be loaded is shown: `desktop`, `image`, `shader`, `colors.background`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundConfig {
+    /// What was on the screen before locking.
+    pub desktop: bool,
     /// Path of a wallpaper; empty for none.
     pub image: PathBuf,
-    /// Blur radius of the wallpaper in pixels at 1080p; `0` keeps it sharp.
+    /// Blur radius of the desktop or wallpaper in pixels at 1080p; `0` keeps it sharp.
     pub blur: f32,
     /// Fades the wallpaper or shader towards `colors.background`, `0.0..=1.0`.
     pub dim: f32,
@@ -47,6 +49,7 @@ pub struct BackgroundConfig {
 impl Default for BackgroundConfig {
     fn default() -> Self {
         Self {
+            desktop: false,
             image: PathBuf::new(),
             blur: 0.0,
             dim: 0.3,
@@ -196,6 +199,9 @@ impl Config {
             if let Some(rest) = background.shader.strip_prefix("~/") {
                 background.shader = home.join(rest).to_string_lossy().into_owned();
             }
+            for image in self.widgets.images.values_mut() {
+                image.path = expand_home(&image.path, Some(home));
+            }
         }
         self.validate()?;
         Ok(self)
@@ -317,12 +323,14 @@ fn expand_home(path: &Path, home: Option<&Path>) -> PathBuf {
 
 fn merge_layer(merged: &mut toml::Table, over: toml::Table) {
     // They are one choice: a shader must not lose to the wallpaper of an earlier file.
-    let sets = |key| over.get("background").and_then(|b| b.get(key)).is_some();
-    if (sets("image") || sets("shader"))
+    const KINDS: [&str; 3] = ["desktop", "image", "shader"];
+    let sets = |key: &&str| over.get("background").and_then(|b| b.get(*key)).is_some();
+    if KINDS.iter().any(sets)
         && let Some(toml::Value::Table(background)) = merged.get_mut("background")
     {
-        background.remove("image");
-        background.remove("shader");
+        for key in KINDS {
+            background.remove(key);
+        }
     }
     merge(merged, over);
 }
@@ -439,7 +447,7 @@ mod tests {
                 _ => format!("`[widgets.{name}]`"),
             };
             let text = section(&heading);
-            let is_text = !matches!(name.as_str(), "input" | "settings");
+            let is_text = !matches!(name.as_str(), "input" | "settings" | "music");
             for (key, value) in options {
                 let known = documents(text, key) || is_text && documents(common, key);
                 assert!(known, "{name}.{key}");
@@ -459,12 +467,13 @@ mod tests {
         };
         let shipped = count(include_str!("../../../dist/themes/default.toml"));
         for (name, options) in [
-            ("clock", 16),
-            ("date", 16),
-            ("username", 15),
-            ("message", 17),
-            ("input", 25),
-            ("settings", 12),
+            ("clock", 17),
+            ("date", 17),
+            ("username", 16),
+            ("message", 18),
+            ("input", 26),
+            ("settings", 13),
+            ("music", 22),
         ] {
             assert_eq!(shipped[name].as_table().unwrap().len(), options, "{name}");
         }
@@ -567,14 +576,22 @@ mod tests {
         let dim = ("user", "[background]\ndim = 0.0");
         let background = load(&[system, dim], &["system", "user"]).0.background;
         assert_eq!(background.image, Path::new("/a.png"));
+        let desktop = ("system", "[background]\ndesktop = true");
+        let background = load(&[desktop, shader], &["system", "user"]).0.background;
+        assert!(!background.desktop);
     }
 
     #[test]
     fn expands_the_home_directory() {
-        let text = "[background]\nimage = \"~/a.png\"\nshader = \"~/b.wgsl\"";
+        let text = "[background]\nimage = \"~/a.png\"\nshader = \"~/b.wgsl\"\n\
+                    [widgets.images.a]\npath = \"~/c.png\"";
         let config = Config::parse(text, Some(Path::new("/home/ann"))).unwrap();
         assert_eq!(config.background.image, Path::new("/home/ann/a.png"));
         assert_eq!(config.background.shader, "/home/ann/b.wgsl");
+        assert_eq!(
+            config.widgets.images["a"].path,
+            Path::new("/home/ann/c.png")
+        );
         assert!(Config::parse(text, None).is_err());
     }
 
@@ -608,6 +625,14 @@ mod tests {
             "[widgets.clock]\nanchor = \"input\"",
             "[widgets.input]\nanchor = \"clock\"",
             "[widgets.date]\nanchor = \"middle\"",
+            "[widgets.date]\nmonitors = \"DP-1\"",
+            "[widgets.music]\nanchor = \"clock\"",
+            "[widgets.music]\nwidth = 100",
+            "[widgets.images.a]\nwidth = 50",
+            "[widgets.images.a]\npath = \"a.png\"",
+            "[widgets.images.a]\npath = \"/a.png\"\ncommand = [\"x\"]",
+            "[widgets.images.a]\npath = \"/a.png\"\nheight = 0",
+            "[background]\ndesktop = 1",
             "[widgets.date]\nshadow_blur = -1",
             "[widgets.labels.a]\nformat = \"%Q\"",
             "[widgets.labels.a]\nsize = 0",

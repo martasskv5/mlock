@@ -12,8 +12,8 @@ use anyhow::{Result, bail};
 use mlock_core::widgets::Label;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
-const TIMEOUT: Duration = Duration::from_secs(15);
-const RETRY: Duration = Duration::from_secs(60);
+pub const TIMEOUT: Duration = Duration::from_secs(15);
+pub const RETRY: Duration = Duration::from_secs(60);
 const MAX_CHARS: usize = 200;
 
 /// Keeps running the commands of `labels`, each in a thread of its own, and sends the name of the
@@ -54,6 +54,16 @@ pub fn spawn(labels: &BTreeMap<String, Label>, outputs: &Sender<(String, String)
 
 /// Returns the output on a single line.
 pub fn run(command: &[String], timeout: Duration) -> Result<String> {
+    let text = output(command, timeout)?;
+    let words: Vec<_> = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    Ok(words.join(" ").chars().take(MAX_CHARS).collect())
+}
+
+/// Returns the output as it is, up to 4 KiB.
+pub fn output(command: &[String], timeout: Duration) -> Result<String> {
     let [program, args @ ..] = command else {
         bail!("it is empty");
     };
@@ -82,12 +92,7 @@ pub fn run(command: &[String], timeout: Duration) -> Result<String> {
     if let Some(stdout) = child.stdout.take() {
         stdout.take(4096).read_to_end(&mut output)?;
     }
-    let text = String::from_utf8_lossy(&output);
-    let words: Vec<_> = text
-        .split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|word| !word.is_empty())
-        .collect();
-    Ok(words.join(" ").chars().take(MAX_CHARS).collect())
+    Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
 #[cfg(test)]

@@ -79,6 +79,7 @@ impl Animation {
             time: self.time as f32,
             typing_energy,
             dim: self.dim.value.clamp(0.0, 1.0),
+            image: 0,
         }
     }
 }

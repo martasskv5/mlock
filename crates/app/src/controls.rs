@@ -31,16 +31,26 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
     let mut presets = vec![Preset {
         label: "Plain colour".into(),
         config: BackgroundConfig {
+            desktop: false,
             image: PathBuf::new(),
             shader: String::new(),
             ..config.clone()
         },
     }];
+    if config.desktop {
+        presets.push(Preset {
+            label: "Desktop".into(),
+            // Keeps the others to fall back to.
+            config: config.clone(),
+        });
+    }
     if config.has_image() {
         presets.push(Preset {
             label: "Wallpaper".into(),
-            // Keeps the shader to fall back to.
-            config: config.clone(),
+            config: BackgroundConfig {
+                desktop: false,
+                ..config.clone()
+            },
         });
     }
     let mut shaders = vec![
@@ -55,6 +65,7 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
     presets.extend(shaders.into_iter().map(|(label, shader)| Preset {
         label,
         config: BackgroundConfig {
+            desktop: false,
             image: PathBuf::new(),
             shader: shader.into(),
             ..config.clone()
@@ -217,7 +228,7 @@ static IS_BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Runs a command without blocking the UI. Ignored while another one runs, so that repeated clicks
 /// cannot pile up processes.
-fn run(args: &[&str], error: &str, notices: Sender<String>) {
+pub fn run(args: &[&str], error: &str, notices: Sender<String>) {
     if IS_BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -275,6 +286,14 @@ mod tests {
         let (presets, selected) = super::presets(&config);
         assert_eq!((presets.len(), selected), (6, 1));
         assert_eq!(presets[1].config, config);
+
+        let config = BackgroundConfig {
+            desktop: true,
+            ..config
+        };
+        let (presets, selected) = super::presets(&config);
+        assert_eq!((presets.len(), selected), (7, 1));
+        assert!(presets[1].config == config && !presets[2].config.desktop);
     }
 
     #[test]

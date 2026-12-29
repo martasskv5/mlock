@@ -86,6 +86,7 @@ fn main() -> Result<()> {
         time: 12.0,
         typing_energy: 0.0,
         dim: config.background.dim,
+        image: 0,
     };
     for name in ["aurora", "waves", "starfield"] {
         let source = shaders::preset(name).context("missing preset")?;
@@ -135,7 +136,7 @@ fn main() -> Result<()> {
         let start = std::time::Instant::now();
         let image = wallpaper::load(&config.background.image, config.background.blur)?;
         println!("wallpaper loaded in {:?}", start.elapsed());
-        renderer.set_backdrop(Backdrop::Image(image))?;
+        renderer.set_backdrop(Backdrop::Images(vec![image]))?;
         let mut save = |name: &str, state: &UiState| -> Result<()> {
             let menu = (&settled, false);
             let scene = build_scene(state, menu, &config, &live, animated, 1920, 1080);

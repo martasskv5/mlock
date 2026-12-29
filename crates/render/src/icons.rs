@@ -29,6 +29,11 @@ impl IconInstance {
             IconKind::Gear => 0.0,
             IconKind::Check => 1.0,
             IconKind::Lock => 2.0,
+            IconKind::Previous => 3.0,
+            IconKind::Play => 4.0,
+            IconKind::Pause => 5.0,
+            IconKind::Next => 6.0,
+            IconKind::Note => 7.0,
         };
         Some(Self {
             geometry: [icon.x, icon.y, icon.size, icon.rotation],

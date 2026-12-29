@@ -1,10 +1,14 @@
 //! Glue between the UI core, the renderer, the authentication backends and Wayland.
 
 mod backdrop;
+mod capture;
 pub mod cli;
 mod controls;
+mod images;
 pub mod labels;
+mod music;
 mod preview;
+pub mod ready;
 mod saved;
 mod sessions;
 mod wayland;
@@ -24,13 +28,15 @@ use mlock_auth::{AuthBackend, GreetdBackend, PamBackend};
 use mlock_core::{Config, SessionCapabilities, accounts, config::CONFIG_PATH};
 
 use cli::Mode;
+use ready::Ready;
 use saved::Saved;
 
 /// Runs `mode` with its real backend.
 ///
 /// Reads `config_path`, or without one the system's configuration and the user's on top of it. The
-/// greeter runs as a user of its own and gets only the former.
-pub fn start(mode: Mode, config_path: Option<&Path>) -> Result<()> {
+/// greeter runs as a user of its own and gets only the former. `ready` is told when the screen is
+/// locked.
+pub fn start(mode: Mode, config_path: Option<&Path>, ready: Option<Ready>) -> Result<()> {
     let system = Path::new(CONFIG_PATH);
     let user = (mode.capabilities() == SessionCapabilities::LOCK)
         .then(user_config_path)
@@ -69,7 +75,7 @@ pub fn start(mode: Mode, config_path: Option<&Path>) -> Result<()> {
             (Box::new(preview::PreviewBackend), username)
         }
     };
-    run(mode, config, backend, username)
+    run(mode, config, backend, username, ready)
 }
 
 fn user_config_path() -> Option<PathBuf> {
@@ -101,11 +107,12 @@ pub fn run(
     config: Config,
     backend: Box<dyn AuthBackend>,
     username: Option<String>,
+    ready: Option<Ready>,
 ) -> Result<()> {
     if !matches!(mode, Mode::Preview(_)) {
         forbid_memory_dumps();
     }
-    wayland::run(mode, config, backend, username)
+    wayland::run(mode, config, backend, username, ready)
 }
 
 /// Keeps the password out of core dumps and away from other processes of the same user.

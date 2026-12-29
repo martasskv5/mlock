@@ -1,10 +1,14 @@
-//! Decodes wallpapers into one small texture-ready image.
+//! Decodes images into small, texture-ready ones.
 
-use std::path::Path;
+use std::{
+    io::{BufRead, Cursor, Seek},
+    path::Path,
+};
 
 use image::{
-    DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
+    DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, RgbaImage,
     error::{LimitError, LimitErrorKind},
+    imageops,
     metadata::Orientation,
 };
 
@@ -17,27 +21,65 @@ const MAX_PIXELS: u64 = 64 << 20;
 const MAX_ALLOC: u64 = MAX_PIXELS * 8;
 const MAX_BLUR: f32 = 200.0;
 
-/// Opaque `WIDTH` x `HEIGHT` RGBA8 pixels, rows tightly packed.
-pub struct Wallpaper {
+/// Premultiplied RGBA8 pixels, rows tightly packed.
+#[derive(Clone)]
+pub struct Picture {
     pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Picture {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.rgba.len() as u64 == u64::from(self.width) * u64::from(self.height) * 4
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum WallpaperError {
-    #[error("cannot read the wallpaper: {0}")]
+pub enum ImageLoadError {
+    #[error("cannot read the image: {0}")]
     Io(#[from] std::io::Error),
-    #[error("cannot decode the wallpaper: {0}")]
+    #[error("cannot decode the image: {0}")]
     Decode(#[from] image::ImageError),
 }
 
-/// Loads `path`, scales and centre-crops it to cover `WIDTH` x `HEIGHT`, and blurs it by `blur`
+/// Loads an opaque `WIDTH` x `HEIGHT` wallpaper, cropped around its centre and blurred by `blur`
 /// pixels. Slow; call it off the UI thread.
-pub fn load(path: &Path, blur: f32) -> Result<Wallpaper, WallpaperError> {
+pub fn load(path: &Path, blur: f32) -> Result<Picture, ImageLoadError> {
+    let image = decode(ImageReader::open(path)?)?;
+    Ok(blurred(cover(image, WIDTH, HEIGHT, true), blur))
+}
+
+/// Decodes the content of an image file and crops it around its centre to `width` x `height`.
+pub fn decode_cover(bytes: &[u8], width: u32, height: u32) -> Result<Picture, ImageLoadError> {
+    let image = decode(ImageReader::new(Cursor::new(bytes)))?;
+    Ok(blurred(cover(image, width, height, false), 0.0))
+}
+
+/// Makes a backdrop of a captured output, opaque and no larger than needed. `None` if the size does
+/// not match the pixels.
+pub fn from_capture(picture: Picture, blur: f32) -> Option<Picture> {
+    if !picture.is_valid() {
+        return None;
+    }
+    let (width, height) = (picture.width, picture.height);
+    let mut image = RgbaImage::from_raw(width, height, picture.rgba)?;
+    let shrink = f64::from(WIDTH) / f64::from(width.max(height));
+    if shrink < 1.0 {
+        let scaled = |side| (f64::from(side) * shrink).round().max(1.0) as u32;
+        image = imageops::thumbnail(&image, scaled(width), scaled(height));
+    }
+    Some(blurred(image, blur))
+}
+
+fn decode<R: BufRead + Seek>(reader: ImageReader<R>) -> Result<DynamicImage, ImageLoadError> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_ALLOC);
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    let mut reader = reader.with_guessed_format()?;
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -50,21 +92,24 @@ pub fn load(path: &Path, blur: f32) -> Result<Wallpaper, WallpaperError> {
     // Reduced to 8 bits first, because rotating needs a second copy.
     let mut image = DynamicImage::ImageRgba8(DynamicImage::from_decoder(decoder)?.into_rgba8());
     image.apply_orientation(orientation);
+    Ok(image)
+}
 
+fn cover(mut image: DynamicImage, width: u32, height: u32, is_opaque: bool) -> RgbaImage {
     let (sw, sh) = (image.width(), image.height());
     // `resize_to_fill` would allocate an absurdly wide or tall intermediate for extreme ratios.
     let scale = f64::max(
-        f64::from(WIDTH) / f64::from(sw),
-        f64::from(HEIGHT) / f64::from(sh),
+        f64::from(width) / f64::from(sw),
+        f64::from(height) / f64::from(sh),
     );
-    if f64::from(sw) * scale > f64::from(WIDTH) * 4.0
-        || f64::from(sh) * scale > f64::from(HEIGHT) * 4.0
+    if f64::from(sw) * scale > f64::from(width) * 4.0
+        || f64::from(sh) * scale > f64::from(height) * 4.0
     {
-        image = if u64::from(sw) * u64::from(HEIGHT) > u64::from(sh) * u64::from(WIDTH) {
-            let crop_w = ((u64::from(sh) * u64::from(WIDTH)) / u64::from(HEIGHT)).max(1) as u32;
+        image = if u64::from(sw) * u64::from(height) > u64::from(sh) * u64::from(width) {
+            let crop_w = ((u64::from(sh) * u64::from(width)) / u64::from(height)).max(1) as u32;
             image.crop_imm((sw - crop_w) / 2, 0, crop_w, sh)
         } else {
-            let crop_h = ((u64::from(sw) * u64::from(HEIGHT)) / u64::from(WIDTH)).max(1) as u32;
+            let crop_h = ((u64::from(sw) * u64::from(height)) / u64::from(width)).max(1) as u32;
             image.crop_imm(0, (sh - crop_h) / 2, sw, crop_h)
         };
     }
@@ -75,13 +120,15 @@ pub fn load(path: &Path, blur: f32) -> Result<Wallpaper, WallpaperError> {
         for channel in &mut pixel.0[..3] {
             *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
         }
-        pixel[3] = 255;
+        if is_opaque {
+            pixel[3] = 255;
+        }
     }
 
-    if (rgba.width(), rgba.height()) != (WIDTH, HEIGHT) {
+    if (rgba.width(), rgba.height()) != (width, height) {
         let cover = f64::max(
-            f64::from(WIDTH) / f64::from(rgba.width()),
-            f64::from(HEIGHT) / f64::from(rgba.height()),
+            f64::from(width) / f64::from(rgba.width()),
+            f64::from(height) / f64::from(rgba.height()),
         );
         let filter = if cover < 0.5 {
             image::imageops::FilterType::Triangle
@@ -89,20 +136,24 @@ pub fn load(path: &Path, blur: f32) -> Result<Wallpaper, WallpaperError> {
             image::imageops::FilterType::CatmullRom
         };
         rgba = DynamicImage::ImageRgba8(rgba)
-            .resize_to_fill(WIDTH, HEIGHT, filter)
+            .resize_to_fill(width, height, filter)
             .into_rgba8();
     }
+    rgba
+}
 
+fn blurred(mut image: RgbaImage, blur: f32) -> Picture {
     if blur.is_finite() && blur > 0.0 {
-        rgba = image::imageops::fast_blur(&rgba, blur.min(MAX_BLUR) / 2.0);
-        for pixel in rgba.pixels_mut() {
+        image = imageops::fast_blur(&image, blur.min(MAX_BLUR) / 2.0);
+        for pixel in image.pixels_mut() {
             pixel[3] = 255;
         }
     }
-
-    Ok(Wallpaper {
-        rgba: rgba.into_raw(),
-    })
+    Picture {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
 }
 
 #[cfg(test)]
@@ -156,7 +207,7 @@ mod tests {
         ]
     }
 
-    fn assert_output_shape(wallpaper: &Wallpaper) {
+    fn assert_output_shape(wallpaper: &Picture) {
         assert_eq!(wallpaper.rgba.len(), (WIDTH * HEIGHT * 4) as usize);
         assert!(
             wallpaper
@@ -328,14 +379,46 @@ mod tests {
         let missing = TempPath::new("missing", "png");
         assert!(matches!(
             load(missing.path(), 0.0),
-            Err(WallpaperError::Io(_))
+            Err(ImageLoadError::Io(_))
         ));
 
         let garbage = TempPath::new("garbage", "png");
         std::fs::write(garbage.path(), b"this is not an image").unwrap();
         assert!(matches!(
             load(garbage.path(), 0.0),
-            Err(WallpaperError::Decode(_))
+            Err(ImageLoadError::Decode(_))
         ));
+    }
+
+    #[test]
+    fn covers_are_cropped_and_stay_transparent() {
+        let mut image = RgbaImage::from_pixel(30, 10, Rgba([200, 0, 0, 128]));
+        image.put_pixel(0, 0, Rgba([0, 255, 0, 255]));
+        let mut bytes = Vec::new();
+        image
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        let picture = decode_cover(&bytes, 10, 10).unwrap();
+        assert!(picture.is_valid() && (picture.width, picture.height) == (10, 10));
+        assert_eq!(picture.rgba[..4], [100, 0, 0, 128]);
+        assert!(decode_cover(b"no image", 10, 10).is_err());
+    }
+
+    #[test]
+    fn captures_keep_their_shape() {
+        let capture = |width: u32, height: u32| Picture {
+            rgba: vec![255; (width * height * 4) as usize],
+            width,
+            height,
+        };
+        let picture = from_capture(capture(1440, 2560), 0.0).unwrap();
+        assert_eq!((picture.width, picture.height), (1080, 1920));
+        let picture = from_capture(capture(800, 600), 5.0).unwrap();
+        assert!(picture.is_valid() && picture.width == 800);
+        let broken = Picture {
+            height: 601,
+            ..capture(800, 600)
+        };
+        assert!(from_capture(broken, 0.0).is_none());
     }
 }

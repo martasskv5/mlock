@@ -1,6 +1,9 @@
 use glyphon::{
     Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap,
-    cosmic_text::skrifa::{FontRef, MetadataProvider, Tag},
+    cosmic_text::{
+        Ellipsize, EllipsizeHeightLimit,
+        skrifa::{FontRef, MetadataProvider, Tag},
+    },
     fontdb::{Database, FaceInfo},
 };
 use mlock_core::{TextRun, axes::Axes};
@@ -15,6 +18,7 @@ pub(crate) struct TextKey {
     pub family: String,
     pub axes: Axes,
     pub weight: u16,
+    pub max_width_bits: Option<u32>,
 }
 
 impl TextKey {
@@ -25,6 +29,7 @@ impl TextKey {
             family: run.family.clone(),
             axes: run.axes.clone(),
             weight: run.weight,
+            max_width_bits: run.max_width.map(f32::to_bits),
         }
     }
 }
@@ -42,7 +47,10 @@ impl CachedText {
         let line_height = run.size * 1.2;
         let mut buffer = Buffer::new(font_system, Metrics::new(run.size, line_height));
         buffer.set_wrap(Wrap::None);
-        buffer.set_size(None, None);
+        buffer.set_size(run.max_width, None);
+        if run.max_width.is_some() {
+            buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+        }
 
         let db = font_system.db();
         let family = find_family(db, &run.family)

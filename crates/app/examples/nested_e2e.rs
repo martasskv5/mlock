@@ -18,7 +18,7 @@ use mlock::cli::Mode;
 use mlock_auth::{AuthBackend, AuthError};
 use mlock_core::{
     AuthStep, Config, PromptKind, Secret, accounts, sessions,
-    widgets::{Corner, Widgets},
+    widgets::{Corner, Music, Widgets},
 };
 use smithay_client_toolkit::reexports::{
     client::{
@@ -117,9 +117,14 @@ fn lock(config: &Path) -> Result<()> {
     let (mut config, errors) = Config::load(&[config], home.as_deref());
     ensure!(errors.is_empty(), "{errors:?}");
     let lines: &[_] = if config.widgets.settings.visible {
-        &["ab\n", "@", "vvv\n", "!", "abc\n"]
+        &["ab\n", "*", "@", "vvv\n", "!", "abc\n"]
     } else {
-        &["ab\n", ",", "vvv\n", "!", "abc\n"]
+        &["ab\n", "*", ",", "vvv\n", "!", "abc\n"]
+    };
+    // With the default look, because the typist has to find its button.
+    config.widgets.music = Music {
+        visible: true,
+        ..Music::default()
     };
     let typist = Typist::spawn(lines, &config.widgets)?;
     // A wrong key press must not suspend the machine.
@@ -129,6 +134,7 @@ fn lock(config: &Path) -> Result<()> {
         config,
         Box::new(ScriptedBackend::default()),
         Some("tester".into()),
+        None,
     )?;
     println!("unlocked cleanly");
     typist.join().expect("the typist panicked")
@@ -149,7 +155,7 @@ fn greeter(config: &Path, is_second: bool) -> Result<()> {
     let typist = Typist::spawn(lines, &Widgets::default())?;
     // SAFETY: the other threads do not touch the environment.
     unsafe { std::env::set_var("GREETD_SOCK", &socket) };
-    mlock::start(Mode::Greeter, Some(config))?;
+    mlock::start(Mode::Greeter, Some(config), None)?;
     server.join().expect("the mock greetd panicked")?;
     println!("session started");
     typist.join().expect("the typist panicked")
@@ -213,7 +219,8 @@ fn mock_greetd(listener: &UnixListener, is_second: bool) -> Result<()> {
 }
 
 /// A virtual keyboard and mouse, driven by text: `abc` and newline are themselves, `,` is
-/// `Ctrl+,`, `^` Up, `v` Down, `!` Escape and `@` clicks the settings gear.
+/// `Ctrl+,`, `^` Up, `v` Down, `!` Escape, `@` clicks the settings gear
+/// and `*` the button that pauses the music.
 struct Typist {
     queue: EventQueue<Client>,
     client: Client,
@@ -284,13 +291,31 @@ impl Typist {
     fn click_gear(&mut self) -> Result<()> {
         let (width, height) = (self.client.width as f32, self.client.height as f32);
         let gear = &self.widgets.settings;
-        let distance = (gear.margin + gear.size * gear.scale / 2.0)
-            * self.widgets.scale
-            * (height / 1080.0).min(width / 1000.0).max(0.3);
+        let distance = (gear.margin + gear.size * gear.scale / 2.0) * self.unit();
         let is_left = matches!(gear.anchor, Corner::TopLeft | Corner::BottomLeft);
         let is_top = matches!(gear.anchor, Corner::TopLeft | Corner::TopRight);
         let x = if is_left { distance } else { width - distance } as u32;
         let y = if is_top { distance } else { height - distance } as u32;
+        self.click(x, y)
+    }
+
+    /// Clicks in the middle between the cover and the right edge of the card.
+    fn click_pause(&mut self) -> Result<()> {
+        let (width, height) = (self.client.width as f32, self.client.height as f32);
+        let unit = self.unit();
+        self.click(
+            (width / 2.0 + 60.0 * unit) as u32,
+            (height - 70.0 * unit) as u32,
+        )
+    }
+
+    /// Pixels per authored one.
+    fn unit(&self) -> f32 {
+        let (width, height) = (self.client.width as f32, self.client.height as f32);
+        self.widgets.scale * (height / 1080.0).min(width / 1000.0).max(0.3)
+    }
+
+    fn click(&mut self, x: u32, y: u32) -> Result<()> {
         let y = if self.client.is_flipped {
             self.client.height - y
         } else {
@@ -317,6 +342,10 @@ impl Typist {
         for (index, key) in text.chars().enumerate() {
             if key == '@' {
                 self.click_gear()?;
+                continue;
+            }
+            if key == '*' {
+                self.click_pause()?;
                 continue;
             }
             let Some(code) = KEYS.find(key) else {

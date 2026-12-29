@@ -123,6 +123,8 @@ pub struct TextRun {
     pub axes: Axes,
     /// CSS weight, `100..=900`.
     pub weight: u16,
+    /// Longer text ends in an ellipsis.
+    pub max_width: Option<f32>,
     pub color: Color,
     pub align: TextAlign,
 }
@@ -139,6 +141,22 @@ pub struct GlassText {
     pub zoom: f32,
 }
 
+/// An image with rounded corners and an optional inner border. Nothing is drawn while the renderer has
+/// no image of that name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageShape {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub border_width: f32,
+    /// Not yet faded by `opacity`.
+    pub border: Color,
+    pub opacity: f32,
+}
+
 /// Per-frame inputs of the wallpaper or background shader.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BackdropInputs {
@@ -148,6 +166,8 @@ pub struct BackdropInputs {
     pub typing_energy: f32,
     /// How far to fade the backdrop towards `Scene::background`, `0.0..=1.0`.
     pub dim: f32,
+    /// Which of several images to show.
+    pub image: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +175,11 @@ pub enum IconKind {
     Gear,
     Check,
     Lock,
+    Previous,
+    Play,
+    Pause,
+    Next,
+    Note,
 }
 
 /// A single-colour icon drawn from a distance field.
@@ -185,13 +210,14 @@ pub struct Overlay {
 }
 
 /// One frame, bottom to top: the background colour, the backdrop if the renderer has one, `glass`,
-/// `rects`, `icons` and `texts`, each in order, and finally the overlay in the same order.
+/// `rects`, `images`, `icons` and `texts`, each in order, and finally the overlay in the same order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub background: Color,
     pub backdrop: BackdropInputs,
     pub glass: Vec<GlassText>,
     pub rects: Vec<RectShape>,
+    pub images: Vec<ImageShape>,
     pub icons: Vec<Icon>,
     pub texts: Vec<TextRun>,
     pub overlay: Option<Overlay>,

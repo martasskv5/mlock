@@ -6,19 +6,27 @@ use std::{fs::File, io::Read, path::Path, sync::mpsc, thread};
 use anyhow::{Context, Result, anyhow, bail};
 use mlock_core::config::BackgroundConfig;
 use mlock_render::{Backdrop, shaders, wallpaper};
+
 use smithay_client_toolkit::reexports::calloop::channel;
+
+use crate::capture::Capture;
 
 /// Keeps a wrong path from exhausting memory, which would kill the lockscreen.
 const MAX_SHADER_BYTES: u64 = 256 * 1024;
 
 pub struct Loaded {
     pub backdrop: Backdrop,
+    /// The output that each of several images belongs to.
+    pub outputs: Vec<String>,
     /// What to tell the user if something better was configured but is unusable.
     pub problem: Option<&'static str>,
 }
 
-/// Answers each configuration with its backdrop. Skips outdated configurations.
-pub fn spawn() -> Result<(mpsc::Sender<BackgroundConfig>, channel::Channel<Loaded>)> {
+/// Answers each configuration with its backdrop. Skips outdated configurations. `desktop` is what the
+/// outputs showed before.
+pub fn spawn(
+    desktop: Vec<Capture>,
+) -> Result<(mpsc::Sender<BackgroundConfig>, channel::Channel<Loaded>)> {
     let (requests, requests_rx) = mpsc::channel::<BackgroundConfig>();
     let (sender, receiver) = channel::channel();
     thread::Builder::new()
@@ -26,7 +34,7 @@ pub fn spawn() -> Result<(mpsc::Sender<BackgroundConfig>, channel::Channel<Loade
         .spawn(move || {
             while let Ok(config) = requests_rx.recv() {
                 let config = requests_rx.try_iter().last().unwrap_or(config);
-                if sender.send(load(&config)).is_err() {
+                if sender.send(load(&config, &desktop)).is_err() {
                     break;
                 }
             }
@@ -34,20 +42,38 @@ pub fn spawn() -> Result<(mpsc::Sender<BackgroundConfig>, channel::Channel<Loade
     Ok((requests, receiver))
 }
 
-/// Takes the first that works: the wallpaper, the shader, the plain background.
-fn load(config: &BackgroundConfig) -> Loaded {
+/// Takes the first that works: the desktop, the wallpaper, the shader, the plain background.
+fn load(config: &BackgroundConfig, desktop: &[Capture]) -> Loaded {
     let mut problem = None;
+    if config.desktop {
+        let (outputs, pictures): (Vec<_>, Vec<_>) = desktop
+            .iter()
+            .filter_map(|capture| {
+                let picture = wallpaper::from_capture(capture.picture.clone(), config.blur)?;
+                Some((capture.output.clone(), picture))
+            })
+            .unzip();
+        if !pictures.is_empty() {
+            return Loaded {
+                backdrop: Backdrop::Images(pictures),
+                outputs,
+                problem,
+            };
+        }
+        problem = Some("The desktop cannot be shown");
+    }
     if config.has_image() {
         match wallpaper::load(&config.image, config.blur) {
             Ok(wallpaper) => {
                 return Loaded {
-                    backdrop: Backdrop::Image(wallpaper),
+                    backdrop: Backdrop::Images(vec![wallpaper]),
+                    outputs: Vec::new(),
                     problem,
                 };
             }
             Err(error) => {
                 log::error!("{}: {error}", config.image.display());
-                problem = Some("The wallpaper cannot be shown");
+                problem = problem.or(Some("The wallpaper cannot be shown"));
             }
         }
     }
@@ -56,6 +82,7 @@ fn load(config: &BackgroundConfig) -> Loaded {
             Ok(source) => {
                 return Loaded {
                     backdrop: Backdrop::Shader(source),
+                    outputs: Vec::new(),
                     problem,
                 };
             }
@@ -67,6 +94,7 @@ fn load(config: &BackgroundConfig) -> Loaded {
     }
     Loaded {
         backdrop: Backdrop::None,
+        outputs: Vec::new(),
         problem,
     }
 }
@@ -110,20 +138,37 @@ mod tests {
 
     #[test]
     fn falls_back_in_order_and_says_so() {
-        let mut config = BackgroundConfig::default();
-        let loaded = load(&config);
+        let mut config = BackgroundConfig {
+            desktop: true,
+            ..BackgroundConfig::default()
+        };
+        let capture = |output: &str| Capture {
+            output: output.into(),
+            picture: wallpaper::Picture {
+                rgba: vec![255; 16],
+                width: 2,
+                height: 2,
+            },
+        };
+        let loaded = load(&config, &[capture("A"), capture("B")]);
+        assert!(matches!(&loaded.backdrop, Backdrop::Images(images) if images.len() == 2));
+        assert_eq!(loaded.outputs, ["A", "B"]);
+        assert!(load(&config, &[]).problem.is_some());
+
+        config.desktop = false;
+        let loaded = load(&config, &[]);
         assert!(matches!(loaded.backdrop, Backdrop::None) && loaded.problem.is_none());
 
         config.shader = "waves".into();
-        let loaded = load(&config);
+        let loaded = load(&config, &[]);
         assert!(matches!(loaded.backdrop, Backdrop::Shader(_)) && loaded.problem.is_none());
 
         config.image = "/nonexistent.png".into();
-        let loaded = load(&config);
+        let loaded = load(&config, &[]);
         assert!(matches!(loaded.backdrop, Backdrop::Shader(_)) && loaded.problem.is_some());
 
         config.shader = "nope".into();
-        let loaded = load(&config);
+        let loaded = load(&config, &[]);
         assert!(matches!(loaded.backdrop, Backdrop::None) && loaded.problem.is_some());
     }
 }

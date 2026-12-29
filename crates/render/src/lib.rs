@@ -3,6 +3,7 @@
 mod backdrop;
 mod glass;
 mod icons;
+mod images;
 mod overlay;
 mod rects;
 pub mod shaders;
@@ -20,6 +21,7 @@ use glyphon::{
     Viewport,
 };
 use icons::{ICON_ATTRIBUTES, IconInstance};
+use images::Images;
 use mlock_core::{GlassText, RectShape, Scene, TextRun, axes::Axes};
 use overlay::{OverlayCache, OverlayRenderer, PanelInstance};
 use rects::{RECT_ATTRIBUTES, RectInstance};
@@ -63,6 +65,7 @@ struct FormatResources {
     panel_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
+    image_pipeline: wgpu::RenderPipeline,
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     overlay_text_renderer: TextRenderer,
@@ -106,6 +109,7 @@ pub struct Renderer {
     /// Like `overlay_cache`, for the backdrop below glass text.
     glass_cache: OverlayCache,
     glass_buffer: wgpu::Buffer,
+    images: Images,
     formats: HashMap<wgpu::TextureFormat, FormatResources>,
     rect_buffer: wgpu::Buffer,
     rect_buffer_size: u64,
@@ -125,7 +129,8 @@ pub struct Renderer {
 pub enum Backdrop {
     /// Only `Scene::background`.
     None,
-    Image(wallpaper::Wallpaper),
+    /// One for all outputs, or one for each; see `BackdropInputs::image`.
+    Images(Vec<wallpaper::Picture>),
     /// WGSL source following the interface described in `shaders`.
     Shader(String),
 }
@@ -274,6 +279,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let images = Images::new(&device, &viewport_layout, &overlay_renderer);
         let glyphon_cache = Cache::new(&device);
         let backdrop = backdrop::BackdropRenderer::new(&device);
 
@@ -296,6 +302,7 @@ impl Renderer {
             overlay_cache: OverlayCache::new(false),
             glass_cache: OverlayCache::new(true),
             glass_buffer,
+            images,
             formats: HashMap::new(),
             rect_buffer,
             rect_buffer_size,
@@ -399,6 +406,19 @@ impl Renderer {
     /// `Scene::background`.
     pub fn set_backdrop(&mut self, backdrop: Backdrop) -> Result<(), RenderError> {
         self.backdrop.set(&self.device, &self.queue, backdrop)
+    }
+
+    /// Sets or removes the picture that image shapes with this name show.
+    pub fn set_image(&mut self, name: &str, picture: Option<&wallpaper::Picture>) {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let picture = picture.filter(|p| p.is_valid() && p.width.max(p.height) <= max);
+        self.images.set(
+            &self.device,
+            &self.queue,
+            &self.overlay_renderer,
+            name,
+            picture,
+        );
     }
 
     /// Reconfigures the swapchain if the size changed. Zero dimensions are treated as one.
@@ -732,6 +752,45 @@ impl Renderer {
                 cache: None,
             });
 
+        let image_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mlock image pipeline"),
+                layout: Some(&self.images.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.images.shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<RectInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &RECT_ATTRIBUTES,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.images.shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    strip_index_format: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
         let blit_pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -808,6 +867,7 @@ impl Renderer {
             panel_pipeline,
             blit_pipeline,
             glass_pipeline,
+            image_pipeline,
             text_atlas,
             text_renderer,
             overlay_text_renderer,
@@ -1038,6 +1098,7 @@ impl Renderer {
             )?;
         }
         let glass_count = self.prepare_glass(format, width, height, &scene.glass, frame)?;
+        let images = self.images.prepare(&self.queue, &scene.images);
         self.backdrop
             .prepare(&self.device, &self.queue, format, width, height, scene);
 
@@ -1054,6 +1115,10 @@ impl Renderer {
             overlay_cache,
             glass_cache,
             glass_buffer,
+            images: Images {
+                buffer: image_buffer,
+                ..
+            },
             ..
         } = self;
         let viewport_bind_group = &*viewport_bind_group;
@@ -1088,7 +1153,7 @@ impl Renderer {
         if let Some(glass) = glass {
             let view = &glass.base_view;
             let mut pass = begin_pass(&mut encoder, "mlock backdrop pass", view, clear);
-            backdrop.draw(&mut pass, format);
+            backdrop.draw(&mut pass, format, scene.backdrop.image);
             drop(pass);
             overlay_renderer.blur(&mut encoder, glass);
         }
@@ -1115,9 +1180,16 @@ impl Renderer {
                 pass.set_vertex_buffer(0, glass_buffer.slice(..));
                 pass.draw(0..4, 0..glass_count);
             } else {
-                backdrop.draw(&mut pass, format);
+                backdrop.draw(&mut pass, format, scene.backdrop.image);
             }
-            draw_shapes(&mut pass, 0..base_rect_count, 0..base_icon_count);
+            draw_shapes(&mut pass, 0..base_rect_count, 0..0);
+            pass.set_pipeline(&resources.image_pipeline);
+            pass.set_vertex_buffer(0, image_buffer.slice(..));
+            for (index, texture) in (0..).zip(&images) {
+                pass.set_bind_group(1, Some(texture), &[]);
+                pass.draw(0..4, index..index + 1);
+            }
+            draw_shapes(&mut pass, 0..0, 0..base_icon_count);
             resources
                 .text_renderer
                 .render(&resources.text_atlas, &resources.viewport, &mut pass)
@@ -1271,6 +1343,7 @@ mod tests {
             background,
             backdrop: Default::default(),
             glass: Vec::new(),
+            images: Vec::new(),
             icons: Vec::new(),
             overlay: None,
             rects,
@@ -1283,6 +1356,7 @@ mod tests {
             background,
             backdrop: Default::default(),
             glass: Vec::new(),
+            images: Vec::new(),
             icons,
             overlay: None,
             rects: Vec::new(),
@@ -1323,6 +1397,7 @@ mod tests {
             background,
             backdrop: inputs,
             glass: Vec::new(),
+            images: Vec::new(),
             icons: Vec::new(),
             overlay: None,
             rects: Vec::new(),
@@ -1330,7 +1405,7 @@ mod tests {
         }
     }
 
-    fn wallpaper_from_colors(colours: impl Fn(u32, u32) -> [u8; 4]) -> wallpaper::Wallpaper {
+    fn wallpaper_from_colors(colours: impl Fn(u32, u32) -> [u8; 4]) -> wallpaper::Picture {
         let mut rgba =
             Vec::with_capacity((wallpaper::WIDTH as usize) * (wallpaper::HEIGHT as usize) * 4);
         for y in 0..wallpaper::HEIGHT {
@@ -1338,7 +1413,11 @@ mod tests {
                 rgba.extend_from_slice(&colours(x, y));
             }
         }
-        wallpaper::Wallpaper { rgba }
+        wallpaper::Picture {
+            rgba,
+            width: wallpaper::WIDTH,
+            height: wallpaper::HEIGHT,
+        }
     }
 
     fn assert_pixel_near(got: [u8; 4], expected: [u8; 4], tolerance: u8) {
@@ -1447,6 +1526,7 @@ mod tests {
 
     fn centered_run(text: &str, x: f32, y: f32) -> TextRun {
         TextRun {
+            max_width: None,
             text: text.into(),
             x,
             y,
@@ -1549,7 +1629,7 @@ mod tests {
             }
         });
         renderer
-            .set_backdrop(Backdrop::Image(wallpaper))
+            .set_backdrop(Backdrop::Images(vec![wallpaper]))
             .expect("valid image");
         let scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
         let image = renderer
@@ -1575,7 +1655,7 @@ mod tests {
             }
         });
         renderer
-            .set_backdrop(Backdrop::Image(wallpaper))
+            .set_backdrop(Backdrop::Images(vec![wallpaper]))
             .expect("valid image");
         let scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
         let image = renderer
@@ -1607,6 +1687,7 @@ mod tests {
             let scene = backdrop_scene(
                 Color::rgb8(0, 0, 255),
                 BackdropInputs {
+                    image: 0,
                     time: 0.0,
                     typing_energy: 0.0,
                     dim,
@@ -1621,6 +1702,7 @@ mod tests {
         let scene = backdrop_scene(
             Color::rgb8(0, 0, 255),
             BackdropInputs {
+                image: 0,
                 time: f32::NAN,
                 typing_energy: f32::NAN,
                 dim: f32::NAN,
@@ -1642,6 +1724,7 @@ mod tests {
         let scene = backdrop_scene(
             Color::rgb8(0, 0, 0),
             BackdropInputs {
+                image: 0,
                 time: 0.0,
                 typing_energy: 0.75,
                 dim: 0.0,
@@ -1657,6 +1740,7 @@ mod tests {
             let scene = backdrop_scene(
                 Color::rgb8(0, 0, 0),
                 BackdropInputs {
+                    image: 0,
                     time: 0.0,
                     typing_energy: energy,
                     dim: 0.0,
@@ -1680,6 +1764,7 @@ mod tests {
             let scene = backdrop_scene(
                 Color::rgb8(0, 0, 0),
                 BackdropInputs {
+                    image: 0,
                     time,
                     typing_energy: 0.0,
                     dim: 0.0,
@@ -1745,6 +1830,7 @@ mod tests {
             background: Color::rgb8(0, 0, 0),
             backdrop: BackdropInputs::default(),
             glass: Vec::new(),
+            images: Vec::new(),
             icons: Vec::new(),
             overlay: None,
             rects: vec![rect],
@@ -1760,8 +1846,11 @@ mod tests {
     #[test]
     fn wrong_sized_image_is_an_error() {
         let mut renderer = BackdropGuard::new();
-        let result =
-            renderer.set_backdrop(Backdrop::Image(wallpaper::Wallpaper { rgba: vec![0; 16] }));
+        let result = renderer.set_backdrop(Backdrop::Images(vec![wallpaper::Picture {
+            rgba: vec![0; 16],
+            width: 1920,
+            height: 1080,
+        }]));
         assert!(result.is_err());
         let scene = backdrop_scene(Color::rgb8(1, 2, 3), BackdropInputs::default());
         let image = renderer
@@ -1939,6 +2028,7 @@ mod tests {
                 background,
                 backdrop: Default::default(),
                 glass: Vec::new(),
+                images: Vec::new(),
                 rects: vec![right_half],
                 icons: Vec::new(),
                 texts: Vec::new(),
@@ -1993,6 +2083,7 @@ mod tests {
             background: Color::rgb8(0, 0, 0),
             backdrop: Default::default(),
             glass: Vec::new(),
+            images: Vec::new(),
             rects: Vec::new(),
             icons: Vec::new(),
             texts: Vec::new(),
@@ -2015,6 +2106,7 @@ mod tests {
                 background,
                 backdrop: Default::default(),
                 glass: Vec::new(),
+                images: Vec::new(),
                 rects: vec![white],
                 icons: Vec::new(),
                 texts: Vec::new(),
@@ -2070,6 +2162,7 @@ mod tests {
             background,
             backdrop: Default::default(),
             glass: Vec::new(),
+            images: Vec::new(),
             rects: Vec::new(),
             icons: Vec::new(),
             texts: vec![base_text],
@@ -2130,6 +2223,7 @@ mod tests {
                 background,
                 backdrop: Default::default(),
                 glass: Vec::new(),
+                images: Vec::new(),
                 rects: Vec::new(),
                 icons: vec![base_icon],
                 texts: Vec::new(),
@@ -2161,6 +2255,7 @@ mod tests {
             background: Color::rgb8(30, 60, 90),
             backdrop: Default::default(),
             glass: Vec::new(),
+            images: Vec::new(),
             rects: vec![solid_rect(
                 0.0,
                 0.0,
@@ -2229,5 +2324,89 @@ mod tests {
         assert_pixel_near(pixel(&moved, width, 520, 180), [255, 0, 0, 255], 1);
         let is_red = |x| pixel(&moved, width, x, 180)[..2] == [255, 0];
         assert!(!(270..370).any(is_red) && !(550..640).any(is_red));
+    }
+
+    #[test]
+    fn pictures_have_rounded_corners_and_a_border() {
+        let mut renderer = renderer();
+        let picture = wallpaper::Picture {
+            rgba: [[255, 0, 0, 255], [0, 0, 255, 255]].concat(),
+            width: 2,
+            height: 1,
+        };
+        renderer.set_image("a", Some(&picture));
+        let shape = |name: &str, x| mlock_core::ImageShape {
+            name: name.into(),
+            x,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+            radius: 20.0,
+            border_width: 4.0,
+            border: Color::rgb8(0, 255, 0),
+            opacity: 1.0,
+        };
+        let mut scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
+        let mut half = shape("a", 50.0);
+        half.opacity = 0.5;
+        scene.images = vec![shape("a", 0.0), shape("unknown", 0.0), half];
+        let image = renderer.render_to_image(&scene, 100, 40).unwrap();
+        let at = |x| pixel(&image, 100, x, 20);
+        assert_eq!(pixel(&image, 100, 1, 1), [0, 0, 0, 255]);
+        assert_eq!(
+            [at(2), at(8), at(32)],
+            [[0, 255, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255],]
+        );
+        assert_pixel_near(at(58), [128, 0, 0, 255], 1);
+
+        renderer.set_image("a", None);
+        let image = renderer.render_to_image(&scene, 100, 40).unwrap();
+        assert_eq!(pixel(&image, 100, 8, 20), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn every_output_can_have_its_own_backdrop() {
+        let mut renderer = BackdropGuard::new();
+        let plain = |r, g| wallpaper::Picture {
+            rgba: vec![r, g, 0, 255],
+            width: 1,
+            height: 1,
+        };
+        renderer
+            .set_backdrop(Backdrop::Images(vec![plain(255, 0), plain(0, 255)]))
+            .unwrap();
+        for (image, expected) in [
+            (0, [255, 0, 0, 255]),
+            (1, [0, 255, 0, 255]),
+            (9, [255, 0, 0, 255]),
+        ] {
+            let inputs = BackdropInputs {
+                image,
+                ..BackdropInputs::default()
+            };
+            let scene = backdrop_scene(Color::rgb8(0, 0, 0), inputs);
+            let pixels = renderer.render_to_image(&scene, 30, 50).unwrap();
+            assert_eq!(pixel(&pixels, 30, 15, 25), expected);
+        }
+        assert!(renderer.set_backdrop(Backdrop::Images(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn long_text_ends_within_its_room() {
+        let text = TextRun {
+            max_width: Some(100.0),
+            align: TextAlign::Left,
+            ..centered_run("A very long title that does not fit", 10.0, 20.0)
+        };
+        let image = render(
+            &scene(Color::rgb8(0, 0, 0), Vec::new(), vec![text]),
+            400,
+            40,
+        );
+        let columns: Vec<_> = (0..400)
+            .filter(|x| (0..40).any(|y| pixel(&image, 400, *x, y)[..3] != [0; 3]))
+            .collect();
+        let (first, last) = (columns[0], columns[columns.len() - 1]);
+        assert!(first < 20 && (70..112).contains(&last), "{first}..{last}");
     }
 }

@@ -176,6 +176,16 @@ impl OverlayRenderer {
 }
 
 impl OverlayRenderer {
+    /// Binds a texture with a linear sampler, as `blur_layout` describes.
+    pub(crate) fn texture_bind_group(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        blur_bind_group(device, label, &self.blur_layout, view, &self.sampler)
+    }
+
     /// Blurs `base_view` into `quarter_a_view`.
     pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder, targets: &OverlayTargets) {
         let (a, b) = (&targets.quarter_a_view, &targets.quarter_b_view);

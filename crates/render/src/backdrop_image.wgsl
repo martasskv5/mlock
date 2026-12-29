@@ -20,7 +20,7 @@ fn mlock_image_vertex(@builtin(vertex_index) vertex_index: u32) -> MlockImageVer
 @fragment
 fn mlock_image_fragment(input: MlockImageVertexOutput) -> @location(0) vec4<f32> {
     let output_size = max(u.u_resolution, vec2<f32>(1.0, 1.0));
-    let texture_size = vec2<f32>(1920.0, 1080.0);
+    let texture_size = vec2<f32>(textureDimensions(wallpaper_texture));
     let scale = max(output_size.x / texture_size.x, output_size.y / texture_size.y);
     let centred = (input.position.xy - output_size * 0.5) / scale;
     let uv = centred / texture_size + vec2<f32>(0.5, 0.5);

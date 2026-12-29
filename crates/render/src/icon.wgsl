@@ -105,17 +105,59 @@ fn lock_distance(p: vec2<f32>) -> f32 {
     return min(min(body, shackle), keyhole);
 }
 
+// Points to the right, from `left` to `tip`, and is twice `half_height` high at the left.
+fn triangle_distance(p: vec2<f32>, left: f32, tip: f32, half_height: f32) -> f32 {
+    let rounding = 0.08;
+    let a = vec2<f32>(left + rounding, half_height - rounding * 1.6);
+    let b = vec2<f32>(tip - rounding * 2.0, 0.0);
+    let q = vec2<f32>(p.x, abs(p.y));
+    let edge = min(
+        segment_distance(q, a, b),
+        segment_distance(q, a, vec2<f32>(a.x, 0.0)),
+    );
+    let outward = normalize(vec2<f32>(a.y, b.x - a.x));
+    let is_inside = q.x > a.x && dot(q - a, outward) < 0.0;
+    return select(edge, -edge, is_inside) - rounding;
+}
+
+fn pause_distance(p: vec2<f32>) -> f32 {
+    return rounded_box_distance(vec2<f32>(abs(p.x) - 0.36, p.y), vec2<f32>(0.18, 0.7), 0.07);
+}
+
+fn next_distance(p: vec2<f32>) -> f32 {
+    let bar = rounded_box_distance(p - vec2<f32>(0.6, 0.0), vec2<f32>(0.11, 0.62), 0.07);
+    return min(triangle_distance(p, -0.72, 0.5, 0.62), bar);
+}
+
+fn note_distance(p: vec2<f32>) -> f32 {
+    let heads = min(
+        length(p - vec2<f32>(-0.46, 0.6)) - 0.27,
+        length(p - vec2<f32>(0.44, 0.44)) - 0.27,
+    );
+    let stems = min(
+        segment_distance(p, vec2<f32>(-0.27, 0.6), vec2<f32>(-0.27, -0.55)),
+        segment_distance(p, vec2<f32>(0.63, 0.44), vec2<f32>(0.63, -0.71)),
+    ) - 0.08;
+    let beam = segment_distance(p, vec2<f32>(-0.23, -0.5), vec2<f32>(0.59, -0.66)) - 0.12;
+    return min(heads, min(stems, beam));
+}
+
 @fragment
 fn fs_main(fragment: VertexOutput) -> @location(0) vec4<f32> {
     if (fragment.half_size <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     let p = fragment.local / fragment.half_size;
-    var distance = lock_distance(p);
-    if (fragment.kind < 0.5) {
-        distance = gear_distance(p);
-    } else if (fragment.kind < 1.5) {
-        distance = check_distance(p);
+    var distance = 1.0;
+    switch u32(fragment.kind + 0.5) {
+        case 0u: { distance = gear_distance(p); }
+        case 1u: { distance = check_distance(p); }
+        case 2u: { distance = lock_distance(p); }
+        case 3u: { distance = next_distance(vec2<f32>(-p.x, p.y)); }
+        case 4u: { distance = triangle_distance(p, -0.5, 0.75, 0.7); }
+        case 5u: { distance = pause_distance(p); }
+        case 6u: { distance = next_distance(p); }
+        default: { distance = note_distance(p); }
     }
     let coverage = clamp(0.5 - distance * fragment.half_size, 0.0, 1.0);
 

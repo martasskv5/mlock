@@ -514,6 +514,7 @@ impl Menu {
             family: config.widgets.font(&settings.font).to_owned(),
             axes: config.widgets.axes(&settings.axes),
             weight,
+            max_width: None,
             color: color.fade(content_opacity),
             align,
         };

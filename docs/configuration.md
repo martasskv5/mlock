@@ -9,7 +9,8 @@ For a walk through the most useful options, see [Making a theme](themes.md).
 - [`[animation]`](#animation)
 - [`[widgets]`](#widgets): [common options](#common-options), [clock](#widgetsclock-and-widgetsdate),
   [date](#widgetsclock-and-widgetsdate), [username](#widgetsusername), [message](#widgetsmessage),
-  [input](#widgetsinput), [settings](#widgetssettings), [labels](#widgetslabelsname)
+  [input](#widgetsinput), [settings](#widgetssettings), [labels](#widgetslabelsname),
+  [images](#widgetsimagesname), [music](#widgetsmusic)
 - [Fonts](#fonts)
 - [When something is wrong](#when-something-is-wrong)
 
@@ -80,14 +81,28 @@ from where the link is, not from its target.
 
 | Option | Default | |
 | --- | --- | --- |
+| `desktop` | `false` | `true` shows what was on the screen before locking |
 | `image` | `""` | PNG, JPEG or WebP; an absolute path, or one starting with `~/` |
 | `shader` | `""` | `"aurora"`, `"waves"`, `"starfield"`, or the path of a `.wgsl` file |
-| `blur` | `0.0` | Blur of the image in pixels, 0 to 200 |
-| `dim` | `0.3` | Fades the image or shader towards `colors.background`, 0 to 1 |
+| `blur` | `0.0` | Blur of the desktop or image in pixels, 0 to 200 |
+| `dim` | `0.3` | Fades the desktop, image or shader towards `colors.background`, 0 to 1 |
 | `pause_after` | `60` | Seconds without input after which a shader freezes; 0 for never |
 
-The first of these that is set and can be loaded is shown: the image, the shader, the plain
-`colors.background`. A file that sets `image` or `shader` replaces both of the files it wins over.
+The first of these that is set and can be loaded is shown: the desktop, the image, the shader, the plain
+`colors.background`. A file that sets one of `desktop`, `image` and `shader` replaces all three of the
+files it wins over.
+
+With `desktop`, everyone in front of the locked screen sees your windows. A `blur` of 40 or more makes
+text unreadable:
+
+```toml
+[background]
+desktop = true
+blur = 60
+```
+
+It works on compositors with `wlr-screencopy`, such as Hyprland and niri, but not in the greeter. The
+pictures stay in memory and are never saved.
 
 A background picked in the settings popover is remembered until you pick another one or change the
 configured one.
@@ -146,6 +161,7 @@ These apply to all widgets, on top of their own:
 | --- | --- | --- |
 | `font` | `"sans-serif"` | For every widget without its own, see [Fonts](#fonts) |
 | `axes` | `{}` | Settings of a variable font, see [Fonts](#fonts) |
+| `monitors` | `[]` | The monitors that show the widgets, see [below](#monitors); empty for all |
 | `scale` | `1.0` | Size of everything, and of the offsets; 0.1 to 10 |
 | `opacity` | `1.0` | 0 to 1 |
 
@@ -156,6 +172,7 @@ The clock, the date, the username, the message and the labels all have these:
 | Option | |
 | --- | --- |
 | `visible` | `false` hides it |
+| `monitors` | The monitors that show it, see [below](#monitors); empty for those of `[widgets]` |
 | `anchor` | Where it goes, see [below](#anchor-and-offset) |
 | `offset` | `[right, down]` from the anchor; negative numbers go left and up |
 | `scale` | Size of the whole widget, 0.1 to 10 |
@@ -174,6 +191,23 @@ The clock, the date, the username, the message and the labels all have these:
 All lengths are pixels on a 1080p monitor and scale with the height of the real one. On narrow, upright
 monitors they shrink to fit the width.
 
+#### `monitors`
+
+By default every monitor shows everything. This puts the widgets on one and leaves the others with only
+the background, except for a clock on the second:
+
+```toml
+[widgets]
+monitors = ["DP-1"]
+
+[widgets.clock]
+monitors = ["DP-1", "HDMI-A-1"]
+```
+
+`niri msg outputs` and `hyprctl monitors` list the names. A widget whose monitors are all disconnected
+shows on every other one, so the password field cannot get lost. Typing works wherever you look. The
+preview and the greeter have only one window and show everything.
+
 #### `anchor` and `offset`
 
 | | | |
@@ -185,7 +219,7 @@ monitors they shrink to fit the width.
 The matching point of the widget is put on that point of the screen: with `"top-right"` the text ends at
 the right edge, and grows to the left.
 
-The date, the username, the message and the labels can also have the anchor `"clock"` or `"input"`. Then
+The date, the username, the message, the labels and the images can also have the anchor `"clock"` or `"input"`. Then
 the offset counts from the middle of that widget. They follow when it is moved, their distance follows
 its `scale`, and next to a left or right aligned clock they align like it.
 
@@ -259,11 +293,15 @@ Errors, notices and the Caps Lock warning. The [common options](#common-options)
 Defaults of the others: `anchor = "input"`, `offset = [0, 60]`, `size = 18`, `weight = 400`,
 `color = "text"`. If you hide it, you will not see why a login was refused.
 
+If the system counts wrong passwords with `pam_faillock`, the lockscreen shows how many are left, and
+counts down while none is accepted. The limits are in `/etc/security/faillock.conf`.
+
 ### `[widgets.input]`
 
 | Option | Default | |
 | --- | --- | --- |
 | `hide_when_empty` | `false` | Hides the password field until you type. It stays for other questions, such as the username |
+| `monitors` | `[]` | See [`monitors`](#monitors) |
 | `anchor` | `"center"` | A point of the [screen](#anchor-and-offset) |
 | `offset` | `[0, 130]` | |
 | `scale` | `1.0` | 0.1 to 10 |
@@ -296,6 +334,7 @@ The gear, and the popover it opens.
 | Option | Default | |
 | --- | --- | --- |
 | `visible` | `true` | `false` hides the gear; `Ctrl+,` still opens the popover |
+| `monitors` | `[]` | Of the gear, see [`monitors`](#monitors) |
 | `anchor` | `"bottom-right"` | A corner: `"top-left"`, `"top-right"`, `"bottom-left"` or `"bottom-right"` |
 | `margin` | `32` | Distance from both edges, 0 to 400 |
 | `scale` | `1.0` | Of the gear and the popover, 0.1 to 10 |
@@ -338,6 +377,73 @@ interval = 1800
 - Everyone in front of the locked screen can read the output.
 - A command that fails or takes more than 15 seconds leaves the last text, and runs again after a minute
   at most. At most 200 characters are shown.
+
+### `[widgets.images.NAME]`
+
+As many pictures as you like, each under its own name: PNG, JPEG or WebP.
+
+```toml
+[widgets.images.avatar]
+anchor = "input"
+offset = [0, -170]
+path = "~/.face"
+width = 120
+height = 120
+radius = 60
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `path` | | An absolute path, or one starting with `~/` |
+| `command` | `[]` | Instead of `path`: a program and its arguments that print a path, or nothing for no picture |
+| `interval` | `0` | Seconds between two runs of the command; 0 runs it once |
+| `width`, `height` | `100` | The picture is cropped to this shape; 1 to 2000 |
+| `radius` | `0` | Of the corners; half the size makes a circle |
+| `border_width` | `0` | 0 to 50 |
+| `border_color` | `"muted/35"` | |
+
+`visible`, `monitors`, `anchor`, `offset`, `scale`, `opacity` and `enter` work like those of the
+[texts](#common-options). For commands the same rules apply as for [labels](#widgetslabelsname).
+
+### `[widgets.music]`
+
+A card with the song that is playing, its cover, the progress and buttons for the player. It shows while a
+player has something to play, and fades away after that.
+
+```toml
+[widgets.music]
+visible = true
+players = ["spotify", "mpv", "firefox"]
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `visible` | `false` | `true` shows it |
+| `monitors` | `[]` | See [`monitors`](#monitors) |
+| `anchor` | `"bottom"` | A point of the [screen](#anchor-and-offset) |
+| `offset` | `[0, -40]` | |
+| `scale` | `1.0` | 0.1 to 10 |
+| `opacity` | `1.0` | 0 to 1 |
+| `width` | `500` | 360 to 2000; the height is always 140, times `scale` |
+| `radius` | `10` | Of the corners, 0 to 200 |
+| `fill` | `"field/60"` | |
+| `border_width` | `0` | 0 to 50 |
+| `border_color` | `"muted/35"` | |
+| `cover` | `true` | `false` leaves out the cover |
+| `progress` | `true` | `false` leaves out the times and the bar |
+| `controls` | `true` | `false` leaves out the buttons |
+| `cover_radius` | `5` | Corners of the cover, 0 to 200 |
+| `font` | `""` | Empty for the one of `[widgets]` |
+| `axes` | `{}` | Added to those of `[widgets]` |
+| `color` | `"text"` | The title and the buttons |
+| `muted_color` | `"muted"` | The other texts |
+| `progress_color` | `"text"` | |
+| `players` | `[]` | Names as listed by `playerctl -l`, the preferred first; empty for any |
+| `enter` | fade | See [`enter`](#enter) |
+
+- It needs `playerctl`, and `curl` for covers from the internet, like those of Spotify.
+- Everyone in front of the locked screen can read the title and use the buttons.
+- The greeter does not have it. The preview does, and its buttons control the real player.
 
 ## Fonts
 

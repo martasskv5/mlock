@@ -61,8 +61,19 @@ EOF
     exit 2
     ;;
 esac
+# Stands in for the real one, so that no player of the running session is touched.
+mkdir "$dir/bin"
+cat >"$dir/bin/playerctl" <<EOF
+#!/bin/sh
+echo "\$*" >>"$dir/playerctl.log"
+case "\$*" in *--follow*) ;; *) exit ;; esac
+printf 'Playing\\037test\\03765000000\\037260000000\\037\\037Song\\037Band\\036\\n'
+exec sleep 60
+EOF
+chmod +x "$dir/bin/playerctl"
 cat >"$dir/run.sh" <<EOF
 #!/bin/sh
+export PATH="$dir/bin:\$PATH"
 $prepare
 status=0
 RUST_LOG=mlock=info WAYLAND_DEBUG=client "$binary" $scenario "\$MLOCK_TEST_CONFIG" >"$dir/out" 2>"$dir/wire" || status=\$?
@@ -98,6 +109,8 @@ if [ "$scenario" != lock ]; then
     echo "PASSED $scenario on $compositor"
     exit
 fi
+
+grep -x -- "--player test play-pause" "$dir/playerctl.log" || { echo "FAILED: the music button did nothing"; exit 1; }
 
 # The protocol contract: one unlock, followed by a sync, and never a bare destroy.
 after=$(grep -A1 'ext_session_lock_v1[#@][0-9]*\.unlock_and_destroy' "$dir/wire")
