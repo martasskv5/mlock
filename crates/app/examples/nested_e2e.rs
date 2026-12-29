@@ -115,7 +115,11 @@ fn lock(config: &Path) -> Result<()> {
     // The gear opens the popover; the third background is always a shader.
     let (mut config, errors) = Config::load(&[config], None);
     ensure!(errors.is_empty(), "{errors:?}");
-    let lines = &["ab\n", "@", "vvv\n", "!", "abc\n"];
+    let lines: &[_] = if config.widgets.settings.visible {
+        &["ab\n", "@", "vvv\n", "!", "abc\n"]
+    } else {
+        &["ab\n", ",", "vvv\n", "!", "abc\n"]
+    };
     let typist = Typist::spawn(lines, &config.widgets)?;
     // A wrong key press must not suspend the machine.
     config.lock.power_actions.clear();

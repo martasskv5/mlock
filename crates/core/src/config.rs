@@ -324,6 +324,16 @@ mod tests {
     }
 
     #[test]
+    fn shipped_themes_are_valid() {
+        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/themes"));
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let (config, errors) = Config::load(&[&entry.unwrap().path()], None);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_ne!(config, Config::default());
+        }
+    }
+
+    #[test]
     fn shipped_files_name_every_option() {
         let count = |text: &str| {
             let table: toml::Table = toml::from_str(text).unwrap();
@@ -331,10 +341,10 @@ mod tests {
         };
         let shipped = count(include_str!("../../../dist/widgets.toml"));
         for (name, options) in [
-            ("clock", 10),
-            ("date", 10),
-            ("username", 9),
-            ("message", 11),
+            ("clock", 13),
+            ("date", 13),
+            ("username", 12),
+            ("message", 14),
             ("input", 22),
             ("settings", 10),
         ] {
@@ -442,6 +452,11 @@ mod tests {
             "[widgets.clock]\nanchor = \"input\"",
             "[widgets.input]\nanchor = \"clock\"",
             "[widgets.date]\nanchor = \"middle\"",
+            "[widgets.date]\nshadow_blur = -1",
+            "[widgets.labels.a]\nformat = \"%Q\"",
+            "[widgets.labels.a]\nsize = 0",
+            "[widgets.labels.a]\nformat = \"%H\"\ncommand = [\"date\"]",
+            "[widgets.labels]\nformat = \"%H\"",
             "[widgets.date]\noffset = [1]",
             "[widgets.date]\noffset = [nan, 0]",
             "[widgets.date]\ncolor = \"blue\"",

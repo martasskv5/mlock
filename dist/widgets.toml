@@ -13,6 +13,7 @@
 # size      Font size
 # weight    100 (thin) to 900 (black); 400 is regular, 700 bold. The nearest one the font has is used
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
+# shadow_*  A shadow below the text: its colour, its offset as [right, down], and how far it spreads
 
 [widgets]
 font = "sans-serif"
@@ -30,6 +31,9 @@ font = ""
 size = 128
 weight = 600
 color = "text"
+shadow_color = "#00000000"
+shadow_offset = [0, 0]
+shadow_blur = 0
 # strftime format; "%I:%M %p" is a 12-hour clock
 format = "%H:%M"
 
@@ -43,6 +47,9 @@ font = ""
 size = 26
 weight = 400
 color = "muted"
+shadow_color = "#00000000"
+shadow_offset = [0, 0]
+shadow_blur = 0
 format = "%A, %-d %B"
 
 [widgets.username]
@@ -55,6 +62,9 @@ font = ""
 size = 22
 weight = 500
 color = "text"
+shadow_color = "#00000000"
+shadow_offset = [0, 0]
+shadow_blur = 0
 
 # Errors, notices and the Caps Lock warning
 [widgets.message]
@@ -67,6 +77,9 @@ font = ""
 size = 18
 weight = 400
 color = "text"
+shadow_color = "#00000000"
+shadow_offset = [0, 0]
+shadow_blur = 0
 error_color = "error"
 caps_lock_color = "muted"
 
@@ -119,3 +132,13 @@ active_color = "text"
 font = ""
 # Corner radius of the popover
 radius = 18
+
+# More texts, as many as you like, each with a name of its own. They have the same options as the date,
+# and can be anchored to "clock" or "input" too. Instead of a `format` they can show the output of a
+# `command`, run every `interval` seconds (0: once). It starts with every lock and in the preview.
+#
+# [widgets.labels.uptime]
+# anchor = "bottom"
+# offset = [0, -40]
+# command = ["uptime", "--pretty"]
+# interval = 60

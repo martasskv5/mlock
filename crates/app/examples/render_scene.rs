@@ -2,15 +2,17 @@
 //! argument names a configuration file to use.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
+use mlock::labels;
 use mlock_core::{
     AuthStep, BackdropInputs, Config, Key, PromptKind, SessionCapabilities, UiState,
-    clock::format_now,
-    layout::{ClockText, build_scene},
+    layout::{LiveTexts, build_scene},
     menu::{Choice, Item, Menu, Section},
     widgets::Corner,
 };
@@ -30,10 +32,14 @@ fn main() -> Result<()> {
         }
         None => Config::default(),
     };
-    let clock = ClockText {
-        time: format_now(&config.widgets.clock.format).context("bad clock format")?,
-        date: format_now(&config.widgets.date.format).context("bad date format")?,
-    };
+    let mut outputs = BTreeMap::new();
+    for (name, label) in &config.widgets.labels {
+        if !label.command.is_empty() {
+            let text = labels::run(&label.command, Duration::from_secs(15))?;
+            outputs.insert(name.clone(), text);
+        }
+    }
+    let live = LiveTexts::now(&config.widgets, &outputs);
     let mut renderer = Renderer::new()?;
     let no_menu = Menu::new(Vec::new());
 
@@ -48,7 +54,7 @@ fn main() -> Result<()> {
             state,
             (&no_menu, false),
             &config,
-            &clock,
+            &live,
             inputs,
             width,
             height,
@@ -87,7 +93,7 @@ fn main() -> Result<()> {
                 &greeter,
                 (&no_menu, false),
                 &config,
-                &clock,
+                &live,
                 animated,
                 width,
                 height,
@@ -115,7 +121,7 @@ fn main() -> Result<()> {
         ("popover-opening", &opening, &config),
         ("popover-top-left", &settled, &top_left),
     ] {
-        let scene = build_scene(&greeter, (menu, true), config, &clock, animated, 1920, 1080);
+        let scene = build_scene(&greeter, (menu, true), config, &live, animated, 1920, 1080);
         write_ppm(
             &dir.join(format!("{name}.ppm")),
             &renderer.render_to_image(&scene, 1920, 1080)?,
@@ -132,7 +138,7 @@ fn main() -> Result<()> {
             &lock,
             (&settled, false),
             &config,
-            &clock,
+            &live,
             animated,
             1920,
             1080,

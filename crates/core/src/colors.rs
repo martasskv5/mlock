@@ -55,6 +55,11 @@ pub struct ColorRef {
 }
 
 impl ColorRef {
+    pub const TRANSPARENT: Self = Self {
+        base: Base::Literal(Color::TRANSPARENT),
+        opacity: 1.0,
+    };
+
     pub fn parse(text: &str) -> Option<Self> {
         let (base, opacity) = match text.split_once('/') {
             Some((base, percent)) => (base, f32::from(percent.parse::<u8>().ok()?) / 100.0),

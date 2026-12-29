@@ -2,6 +2,8 @@
 //!
 //! Lengths are pixels on a 1080 pixel high output and scale with the real one.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use crate::{clock, colors::ColorRef};
@@ -103,6 +105,9 @@ pub struct TextStyle<'a> {
     pub size: f32,
     pub weight: u16,
     pub color: ColorRef,
+    pub shadow_color: ColorRef,
+    pub shadow_offset: [f32; 2],
+    pub shadow_blur: f32,
 }
 
 macro_rules! text_widget {
@@ -125,6 +130,12 @@ macro_rules! text_widget {
                 size: f32 = $size,
                 weight: u16 = $weight,
                 color: ColorRef = color($color),
+                /// Transparent for none.
+                shadow_color: ColorRef = ColorRef::TRANSPARENT,
+                /// Right and down from the text.
+                shadow_offset: [f32; 2] = [0.0, 0.0],
+                /// How far the shadow spreads.
+                shadow_blur: f32 = 0.0,
                 $($(#[$field_meta])* $field: $type = $default,)*
             }
         }
@@ -141,6 +152,9 @@ macro_rules! text_widget {
                     size: self.size,
                     weight: self.weight,
                     color: self.color,
+                    shadow_color: self.shadow_color,
+                    shadow_offset: self.shadow_offset,
+                    shadow_blur: self.shadow_blur,
                 }
             }
         }
@@ -179,6 +193,20 @@ text_widget! {
         color = "text",
         error_color: ColorRef = color("error"),
         caps_lock_color: ColorRef = color("muted"),
+    }
+}
+
+text_widget! {
+    /// An additional text: either a time or the output of a command.
+    Label {
+        anchor = Anchor::Center, offset = [0.0, 0.0], size = 20.0, weight = 400,
+        color = "text",
+        /// strftime format.
+        format: String = String::new(),
+        /// Program and arguments, without a shell.
+        command: Vec<String> = Vec::new(),
+        /// Seconds between two runs of the command; 0 runs it once.
+        interval: u32 = 0,
     }
 }
 
@@ -255,6 +283,8 @@ config! {
         input: Input = Input::default(),
         message: Message = Message::default(),
         settings: Settings = Settings::default(),
+        /// Additional texts by a name of their own.
+        labels: BTreeMap<String, Label> = BTreeMap::new(),
     }
 }
 
@@ -264,8 +294,9 @@ impl Widgets {
     }
 
     /// Every configured family; a font used by several widgets repeats.
-    pub fn fonts(&self) -> [&str; 7] {
-        [
+    pub fn fonts(&self) -> Vec<&str> {
+        let labels = self.labels.values().map(|label| self.font(&label.font));
+        let widgets = [
             &self.font,
             self.font(&self.clock.font),
             self.font(&self.date.font),
@@ -273,15 +304,35 @@ impl Widgets {
             self.font(&self.message.font),
             self.font(&self.input.font),
             self.font(&self.settings.font),
-        ]
+        ];
+        widgets.into_iter().chain(labels).collect()
     }
 
     /// Returns what is wrong.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        for (name, format) in [("clock", &self.clock.format), ("date", &self.date.format)] {
+        let labels = || {
+            self.labels
+                .iter()
+                .map(|(name, label)| (format!("labels.{name}"), label))
+        };
+        let formats = [
+            ("clock".to_owned(), &self.clock.format),
+            ("date".to_owned(), &self.date.format),
+        ];
+        for (name, format) in formats
+            .into_iter()
+            .chain(labels().map(|(name, label)| (name, &label.format)))
+        {
             if !clock::is_valid_format(format) {
                 return Err(format!(
                     "widgets.{name}.format: `{format}` is not a valid time format"
+                ));
+            }
+        }
+        for (name, label) in labels() {
+            if !label.format.is_empty() && !label.command.is_empty() {
+                return Err(format!(
+                    "widgets.{name} can have a `format` or a `command`, not both"
                 ));
             }
         }
@@ -294,16 +345,20 @@ impl Widgets {
         }
         let (input, settings) = (&self.input, &self.settings);
         let texts = [
-            ("clock", self.clock.style()),
-            ("date", self.date.style()),
-            ("username", self.username.style()),
-            ("message", self.message.style()),
+            ("clock".to_owned(), self.clock.style()),
+            ("date".to_owned(), self.date.style()),
+            ("username".to_owned(), self.username.style()),
+            ("message".to_owned(), self.message.style()),
         ];
         let mut limits = vec![
             ("scale".to_owned(), self.scale, 0.1, 10.0),
             ("opacity".to_owned(), self.opacity, 0.0, 1.0),
         ];
-        for (name, text) in texts {
+        for (name, text) in texts
+            .into_iter()
+            .chain(labels().map(|(name, label)| (name, label.style())))
+        {
+            let shadow_offset = format!("{name}.shadow_offset");
             limits.extend([
                 (format!("{name}.offset"), text.offset[0], -1e4, 1e4),
                 (format!("{name}.offset"), text.offset[1], -1e4, 1e4),
@@ -311,6 +366,9 @@ impl Widgets {
                 (format!("{name}.opacity"), text.opacity, 0.0, 1.0),
                 (format!("{name}.size"), text.size, 1.0, 600.0),
                 (format!("{name}.weight"), text.weight.into(), 100.0, 900.0),
+                (format!("{name}.shadow_blur"), text.shadow_blur, 0.0, 200.0),
+                (shadow_offset.clone(), text.shadow_offset[0], -1e3, 1e3),
+                (shadow_offset, text.shadow_offset[1], -1e3, 1e3),
             ]);
         }
         limits.extend(

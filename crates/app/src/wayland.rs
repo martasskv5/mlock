@@ -1,6 +1,7 @@
 //! The Wayland client: outputs, input and the session lock lifecycle.
 
 use std::{
+    collections::BTreeMap,
     mem,
     ptr::NonNull,
     time::{Duration, Instant},
@@ -9,9 +10,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use mlock_auth::AuthBackend;
 use mlock_core::{
-    Action, Animation, Config, Key, SessionCapabilities, UiState, clock,
+    Action, Animation, Config, Key, SessionCapabilities, UiState,
     config::BackgroundConfig,
-    layout::{ClockText, build_scene},
+    layout::{LiveTexts, build_scene},
     menu::{Choice, Menu, Target},
 };
 use mlock_render::{Backdrop, FrameOutcome, OutputSurface, Renderer, rwh};
@@ -65,6 +66,7 @@ use crate::{
     backdrop,
     cli::Mode,
     controls::{self, LayoutSwitcher, Preset},
+    labels,
     saved::{Override, Saved, background_key},
     sessions::{self, Launch},
     worker::{self, Reply, Request, Requests},
@@ -89,6 +91,8 @@ pub fn run(
     let (requests, replies) = worker::spawn(backend)?;
     let (backdrop_requests, backdrops) = backdrop::spawn()?;
     let (notices, notices_rx) = channel::channel();
+    let (outputs, outputs_rx) = channel::channel();
+    labels::spawn(&config.widgets.labels, &outputs)?;
     let capabilities = mode.capabilities();
     let (state, first_action) = UiState::new(capabilities, username);
     let saved = Saved::load(mode);
@@ -131,7 +135,8 @@ pub fn run(
         unlock_when_locked: false,
         exit: None,
         mode,
-        clock: clock_text(&config),
+        live: LiveTexts::now(&config.widgets, &BTreeMap::new()),
+        label_outputs: BTreeMap::new(),
         animation: Animation::new(config.background.pause_after(), Instant::now()),
         config,
         state,
@@ -189,6 +194,14 @@ pub fn run(
         })
         .map_err(|e| anyhow!("{e}"))?;
     handle
+        .insert_source(outputs_rx, |event, _, app| {
+            if let channel::Event::Msg((name, output)) = event {
+                app.label_outputs.insert(name, output);
+                app.on_tick();
+            }
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
         .insert_source(Timer::immediate(), |_, _, app| {
             app.on_tick();
             TimeoutAction::ToDuration(until_next_second())
@@ -230,14 +243,6 @@ pub fn run(
     // is a protocol error for an active lock; dying without it keeps the session locked.
     mem::forget(app.lock.take());
     result
-}
-
-fn clock_text(config: &Config) -> ClockText {
-    let format = |format: &str| clock::format_now(format).unwrap_or_default();
-    ClockText {
-        time: format(&config.widgets.clock.format),
-        date: format(&config.widgets.date.format),
-    }
 }
 
 fn until_next_second() -> Duration {
@@ -289,7 +294,9 @@ struct App {
     exit: Option<Result<()>>,
 
     mode: Mode,
-    clock: ClockText,
+    live: LiveTexts,
+    /// By the name of the label.
+    label_outputs: BTreeMap<String, String>,
     animation: Animation,
     config: Config,
     state: UiState,
@@ -530,7 +537,7 @@ impl App {
             &self.state,
             (&self.menu, shows_popover),
             &self.config,
-            &self.clock,
+            &self.live,
             self.animation.inputs(self.state.typing_energy()),
             width,
             height,
@@ -554,9 +561,9 @@ impl App {
     }
 
     fn on_tick(&mut self) {
-        let clock = clock_text(&self.config);
-        if (&clock.time, &clock.date) != (&self.clock.time, &self.clock.date) {
-            self.clock = clock;
+        let live = LiveTexts::now(&self.config.widgets, &self.label_outputs);
+        if live != self.live {
+            self.live = live;
             self.redraw_all();
         } else {
             self.flush_redraws();

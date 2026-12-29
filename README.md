@@ -129,6 +129,12 @@ offset = [8, 130]
 font = "Noto Serif"
 ```
 
+`[widgets.labels.NAME]` adds more texts: times, or the output of a command such as the weather.
+
+[dist/themes](dist/themes) has complete looks in one file. To use one, copy it next to your master file
+and include it instead of the other two: `include = ["themes/pixie.toml"]`. `blur` and `dim` in the
+master file win over the theme's, so remove them there.
+
 - `/etc/mlock/config.toml` is for the greeter and the lockscreen.
 - `~/.config/mlock/config.toml` is for the lockscreen and overrides single keys of the other one, so
   it and the files it includes may contain only what you change. Symlinks into a dotfiles repository

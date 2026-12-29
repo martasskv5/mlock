@@ -3,6 +3,7 @@
 mod backdrop;
 pub mod cli;
 mod controls;
+pub mod labels;
 mod preview;
 mod saved;
 mod sessions;

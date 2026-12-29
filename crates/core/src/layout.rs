@@ -1,20 +1,48 @@
 //! Turns the UI state into a [`Scene`] for one output.
 
+use std::collections::BTreeMap;
+
 use crate::{
     auth::{MessageKind, PromptKind},
+    clock,
+    colors::ColorRef,
     config::Config,
     menu::Menu,
     scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
     state::{Phase, UiState},
-    widgets::{Anchor, TextStyle, TypingIndicator},
+    widgets::{Anchor, Label, TextStyle, TypingIndicator, Widgets},
 };
 
 /// Generous average width of a character, as a fraction of the font size.
 const CHAR_WIDTH: f32 = 0.7;
 
-pub struct ClockText {
+/// The texts that change by themselves.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct LiveTexts {
     pub time: String,
     pub date: String,
+    /// By the name of the label.
+    pub labels: BTreeMap<String, String>,
+}
+
+impl LiveTexts {
+    /// `outputs` has the latest output of the labels' commands.
+    pub fn now(widgets: &Widgets, outputs: &BTreeMap<String, String>) -> Self {
+        let format = |format: &str| clock::format_now(format).unwrap_or_default();
+        let label = |(name, label): (&String, &Label)| {
+            let text = if label.command.is_empty() {
+                format(&label.format)
+            } else {
+                outputs.get(name).cloned().unwrap_or_default()
+            };
+            (name.clone(), text)
+        };
+        Self {
+            time: format(&widgets.clock.format),
+            date: format(&widgets.date.format),
+            labels: widgets.labels.iter().map(label).collect(),
+        }
+    }
 }
 
 /// Physical pixels per authored one. Sizes are authored for a 1080 pixel high output, which also
@@ -74,7 +102,7 @@ pub fn build_scene(
     state: &UiState,
     (menu, shows_popover): (&Menu, bool),
     config: &Config,
-    clock: &ClockText,
+    live: &LiveTexts,
     backdrop: BackdropInputs,
     width: u32,
     height: u32,
@@ -134,24 +162,37 @@ pub fn build_scene(
     };
     let mut text = |text: String, style: &TextStyle, spot: Spot, color: Color| {
         if style.visible && !text.is_empty() {
-            texts.push(TextRun {
+            let opacity = style.opacity * widgets.opacity;
+            let run = TextRun {
                 text,
                 x: spot.x,
                 y: spot.y,
                 size: style.size * spot.scale * unit,
                 family: widgets.font(style.font).to_owned(),
                 weight: style.weight,
-                color: color.fade(style.opacity * widgets.opacity),
+                color: color.fade(opacity),
                 align: spot.align,
-            });
+            };
+            let shadow = style.shadow_color.resolve(colors).fade(opacity);
+            if shadow.a > 0.0 {
+                let unit = spot.scale * unit;
+                let [x, y] = style.shadow_offset.map(|offset| offset * unit);
+                texts.extend(shadow_runs(&run, shadow, (x, y), style.shadow_blur * unit));
+            }
+            texts.push(run);
         }
     };
 
     let color = clock_style.color.resolve(colors);
-    text(clock.time.clone(), &clock_style, clock_spot, color);
+    text(live.time.clone(), &clock_style, clock_spot, color);
     let style = widgets.date.style();
     let color = style.color.resolve(colors);
-    text(clock.date.clone(), &style, place(&style), color);
+    text(live.date.clone(), &style, place(&style), color);
+    for (name, label) in &widgets.labels {
+        let style = label.style();
+        let content = live.labels.get(name).cloned().unwrap_or_default();
+        text(content, &style, place(&style), style.color.resolve(colors));
+    }
     if let Some(name) = state.username() {
         let style = widgets.username.style();
         let color = style.color.resolve(colors);
@@ -198,6 +239,9 @@ pub fn build_scene(
         size: input.size,
         weight: input.weight,
         color,
+        shadow_color: ColorRef::TRANSPARENT,
+        shadow_offset: [0.0; 2],
+        shadow_blur: 0.0,
     };
     match state.visible_input() {
         Some(typed) if !typed.is_empty() => {
@@ -285,6 +329,35 @@ pub fn build_scene(
     }
 }
 
+/// A soft shadow made of many faint copies of the text, spread like a Gaussian blur.
+fn shadow_runs(
+    run: &TextRun,
+    color: Color,
+    (x, y): (f32, f32),
+    blur: f32,
+) -> impl Iterator<Item = TextRun> {
+    const COPIES: usize = 32;
+    /// Of the golden angle, which spreads the copies evenly.
+    const TURN: f32 = 2.399_963;
+    let count = if blur > 0.0 { COPIES } else { 1 };
+    // Where all copies overlap, they add up to the opacity of `color`.
+    let color = Color {
+        a: 1.0 - (1.0 - color.a).powf(1.0 / count as f32),
+        ..color
+    };
+    (0..count).map(move |i| {
+        let rank = (i as f32 + 0.5) / count as f32;
+        let distance = blur / 2.0 * (-2.0 * (1.0 - rank).ln()).sqrt();
+        let (sin, cos) = (i as f32 * TURN).sin_cos();
+        TextRun {
+            x: run.x + x + cos * distance,
+            y: run.y + y + sin * distance,
+            color,
+            ..run.clone()
+        }
+    })
+}
+
 fn placeholder(state: &UiState) -> String {
     match state.phase() {
         Phase::Username => "Username".into(),
@@ -304,10 +377,11 @@ mod tests {
     use super::*;
     use crate::{AuthStep, Key, SessionCapabilities};
 
-    fn clock() -> ClockText {
-        ClockText {
+    fn clock() -> LiveTexts {
+        LiveTexts {
             time: "12:34".into(),
-            date: String::new(),
+            labels: [("extra".into(), "more".into())].into(),
+            ..LiveTexts::default()
         }
     }
 
@@ -442,5 +516,53 @@ mod tests {
         (0..200).for_each(|_| state.step(0.01));
         let shown = scene_with(&state, hidden, 1920, 1080);
         assert_eq!(shown.rects, scene_with(&state, "", 1920, 1080).rects);
+    }
+
+    #[test]
+    fn labels_show_times_and_command_outputs() {
+        let config = "[widgets.labels.a]\nformat = \"100%%\"\n[widgets.labels.b]\n\
+            command = [\"x\"]\n[widgets.labels.c]\ncommand = [\"y\"]";
+        let widgets = Config::parse(config, None).unwrap().widgets;
+        let live = LiveTexts::now(&widgets, &[("b".into(), "out".into())].into());
+        assert_eq!(live.labels["a"], "100%");
+        assert_eq!(live.labels["b"], "out");
+        assert_eq!(live.labels["c"], "");
+        let config = "[widgets.labels.extra]\nanchor = \"clock\"\noffset = [0, 50]";
+        let state = state_with_input(PromptKind::Secret, "");
+        let scene = scene_with(&state, config, 1920, 1080);
+        assert_eq!(find(&scene, "more").y, find(&scene, "12:34").y + 50.0);
+    }
+
+    #[test]
+    fn shadows_lie_below_their_text() {
+        let state = state_with_input(PromptKind::Secret, "");
+        let config = |blur: u32| {
+            format!(
+                "[widgets.clock]\nshadow_color = \"#000000/50\"\nshadow_offset = [4, 6]\n\
+                 shadow_blur = {blur}"
+            )
+        };
+        let runs = |blur| {
+            let mut texts = scene_with(&state, &config(blur), 1920, 1080).texts;
+            texts.retain(|t| t.text == "12:34");
+            texts
+        };
+        let sharp = runs(0);
+        assert_eq!(sharp.len(), 2);
+        assert_eq!(
+            (sharp[0].x, sharp[0].y),
+            (sharp[1].x + 4.0, sharp[1].y + 6.0)
+        );
+        assert!((sharp[0].color.a - 0.5).abs() < 1e-3);
+        let (text, copies) = runs(10)
+            .split_last()
+            .map(|(a, b)| (a.clone(), b.to_vec()))
+            .unwrap();
+        assert_eq!(text.color.a, 1.0);
+        let through: f32 = copies.iter().map(|run| 1.0 - run.color.a).product();
+        assert!((through - 0.5).abs() < 1e-3);
+        for run in copies {
+            assert!((run.x - text.x - 4.0).hypot(run.y - text.y - 6.0) < 20.0);
+        }
     }
 }
