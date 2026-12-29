@@ -91,13 +91,32 @@ fn check_distance(p: vec2<f32>) -> f32 {
     return min(segment_distance(p, a, b), segment_distance(p, b, c)) - 0.145;
 }
 
+fn lock_distance(p: vec2<f32>) -> f32 {
+    let body = abs(rounded_box_distance(
+        p - vec2<f32>(0.0, 0.32),
+        vec2<f32>(0.56, 0.46),
+        0.18,
+    )) - 0.09;
+    // The arc and, below its centre, the two legs.
+    let q = p - vec2<f32>(0.0, -0.48);
+    let arc = length(vec2<f32>(q.x, min(q.y, 0.0))) - 0.34;
+    let shackle = max(abs(arc) - 0.09, q.y - 0.34);
+    let keyhole = length(p - vec2<f32>(0.0, 0.32)) - 0.13;
+    return min(min(body, shackle), keyhole);
+}
+
 @fragment
 fn fs_main(fragment: VertexOutput) -> @location(0) vec4<f32> {
     if (fragment.half_size <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     let p = fragment.local / fragment.half_size;
-    let distance = select(check_distance(p), gear_distance(p), fragment.kind < 0.5);
+    var distance = lock_distance(p);
+    if (fragment.kind < 0.5) {
+        distance = gear_distance(p);
+    } else if (fragment.kind < 1.5) {
+        distance = check_distance(p);
+    }
     let coverage = clamp(0.5 - distance * fragment.half_size, 0.0, 1.0);
 
     let alpha = clamp(fragment.color.a, 0.0, 1.0) * coverage;

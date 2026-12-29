@@ -49,25 +49,6 @@ fn main() -> Result<()> {
     };
     let (mut lock, _) = UiState::new(SessionCapabilities::LOCK, Some("alice".into()));
     lock.apply(prompt());
-    // How the widgets enter.
-    for index in 0..6 {
-        let scene = build_scene(
-            &lock,
-            (&no_menu, false),
-            &config,
-            &live,
-            BackdropInputs::default(),
-            1920,
-            1080,
-        );
-        write_ppm(
-            &dir.join(format!("enter-{index}.ppm")),
-            &renderer.render_to_image(&scene, 1920, 1080)?,
-            1920,
-            1080,
-        )?;
-        (0..2).for_each(|_| lock.step(0.1));
-    }
     (0..200).for_each(|_| lock.step(0.1));
     let mut save = |name: &str, state: &UiState, inputs, width, height| -> Result<()> {
         let scene = build_scene(
@@ -155,21 +136,38 @@ fn main() -> Result<()> {
         let image = wallpaper::load(&config.background.image, config.background.blur)?;
         println!("wallpaper loaded in {:?}", start.elapsed());
         renderer.set_backdrop(Backdrop::Image(image))?;
-        let scene = build_scene(
-            &lock,
-            (&settled, false),
-            &config,
-            &live,
-            animated,
-            1920,
-            1080,
-        );
-        write_ppm(
-            &dir.join("image.ppm"),
-            &renderer.render_to_image(&scene, 1920, 1080)?,
-            1920,
-            1080,
-        )?;
+        let mut save = |name: &str, state: &UiState| -> Result<()> {
+            let menu = (&settled, false);
+            let scene = build_scene(state, menu, &config, &live, animated, 1920, 1080);
+            let rgba = renderer.render_to_image(&scene, 1920, 1080)?;
+            write_ppm(&dir.join(format!("{name}.ppm")), &rgba, 1920, 1080)
+        };
+        save("image", &lock)?;
+        // The widgets enter, wait for a password, and leave.
+        let (mut state, _) = UiState::new(SessionCapabilities::LOCK, Some("alice".into()));
+        state.apply(prompt());
+        for index in 0..5 {
+            save(&format!("enter-{index}"), &state)?;
+            (0..15).for_each(|_| state.step(0.01));
+        }
+        (0..200).for_each(|_| state.step(0.1));
+        save("idle", &state)?;
+        "hunter2"
+            .chars()
+            .for_each(|c| drop(state.on_key(Key::Text(c))));
+        for name in ["opening", "open"] {
+            (0..6).for_each(|_| state.step(0.01));
+            save(name, &state)?;
+            (0..30).for_each(|_| state.step(0.01));
+        }
+        state.on_key(Key::Enter);
+        state.apply(AuthStep::Authenticated);
+        state.leave();
+        let part = config.animation.leave().as_secs_f32() / 4.0;
+        for index in 0..4 {
+            (0..10).for_each(|_| state.step(part / 10.0));
+            save(&format!("leave-{index}"), &state)?;
+        }
     }
     Ok(())
 }

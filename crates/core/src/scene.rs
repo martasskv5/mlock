@@ -96,6 +96,17 @@ pub enum TextAlign {
     Right,
 }
 
+impl TextAlign {
+    /// The left edge of a text `width` wide at `x`.
+    pub fn left(self, x: f32, width: f32) -> f32 {
+        match self {
+            Self::Left => x,
+            Self::Center => x - width / 2.0,
+            Self::Right => x - width,
+        }
+    }
+}
+
 /// A single line of text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRun {
@@ -116,6 +127,18 @@ pub struct TextRun {
     pub align: TextAlign,
 }
 
+/// Text filled with the blurred backdrop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlassText {
+    /// At rest. Its colour tints the glass, with its alpha as the strength of the tint.
+    pub text: TextRun,
+    pub opacity: f32,
+    /// Moves the text right and down.
+    pub offset: [f32; 2],
+    /// Scales the text around its anchor.
+    pub zoom: f32,
+}
+
 /// Per-frame inputs of the wallpaper or background shader.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BackdropInputs {
@@ -131,6 +154,7 @@ pub struct BackdropInputs {
 pub enum IconKind {
     Gear,
     Check,
+    Lock,
 }
 
 /// A single-colour icon drawn from a distance field.
@@ -160,12 +184,13 @@ pub struct Overlay {
     pub texts: Vec<TextRun>,
 }
 
-/// One frame, bottom to top: the background colour, the backdrop if the renderer has one, `rects`,
-/// `icons` and `texts`, each in order, and finally the overlay in the same order.
+/// One frame, bottom to top: the background colour, the backdrop if the renderer has one, `glass`,
+/// `rects`, `icons` and `texts`, each in order, and finally the overlay in the same order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub background: Color,
     pub backdrop: BackdropInputs,
+    pub glass: Vec<GlassText>,
     pub rects: Vec<RectShape>,
     pub icons: Vec<Icon>,
     pub texts: Vec<TextRun>,

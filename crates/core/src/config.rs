@@ -459,11 +459,11 @@ mod tests {
         };
         let shipped = count(include_str!("../../../dist/themes/default.toml"));
         for (name, options) in [
-            ("clock", 15),
-            ("date", 15),
-            ("username", 14),
-            ("message", 16),
-            ("input", 24),
+            ("clock", 16),
+            ("date", 16),
+            ("username", 15),
+            ("message", 17),
+            ("input", 25),
             ("settings", 12),
         ] {
             assert_eq!(shipped[name].as_table().unwrap().len(), options, "{name}");
@@ -628,6 +628,8 @@ mod tests {
             "[widgets.clock]\naxes = { ROND = \"1\" }",
             "[widgets.clock.enter]\neffect = \"spin\"",
             "[widgets.clock.enter]\ndistance = -1",
+            "[widgets.clock.enter]\nscale = -1",
+            "[widgets.input]\nglass = true",
             "[animation]\nspeed = -1",
             "[animation]\nspeed = 0.01",
             "[animation]\nleave = 5000",

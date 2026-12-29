@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    GlassText, Icon, IconKind,
     auth::{MessageKind, PromptKind},
     clock,
     colors::ColorRef,
@@ -119,6 +120,8 @@ pub fn build_scene(
     };
     let mut rects = Vec::new();
     let mut texts = Vec::new();
+    let mut glass = Vec::new();
+    let mut icons = Vec::new();
 
     let clock_style = widgets.clock.style();
     // Validated to be on screen, as is the input field.
@@ -184,9 +187,11 @@ pub fn build_scene(
     let mut text = |text: String, style: &TextStyle, mut spot: Spot, color: Color| {
         if style.visible && !text.is_empty() {
             let motion = style.enter.map_or(Motion::REST, motion);
-            spot.x += motion.offset[0];
-            spot.y += motion.offset[1];
-            spot.scale *= motion.scale;
+            if !style.glass {
+                spot.x += motion.offset[0];
+                spot.y += motion.offset[1];
+                spot.scale *= motion.scale;
+            }
             let opacity = style.opacity * widgets.opacity * motion.opacity;
             let run = TextRun {
                 text,
@@ -196,9 +201,22 @@ pub fn build_scene(
                 family: widgets.font(style.font).to_owned(),
                 axes: widgets.axes(style.axes),
                 weight: style.weight,
-                color: color.fade(opacity),
+                color: if style.glass {
+                    color
+                } else {
+                    color.fade(opacity)
+                },
                 align: spot.align,
             };
+            if style.glass {
+                glass.push(GlassText {
+                    text: run,
+                    opacity,
+                    offset: motion.offset,
+                    zoom: motion.scale,
+                });
+                return;
+            }
             let shadow = style.shadow_color.resolve(colors).fade(opacity);
             if shadow.a > 0.0 {
                 let unit = spot.scale * unit;
@@ -239,13 +257,33 @@ pub fn build_scene(
     let presence = presence * field_motion.opacity;
     let field_opacity = input.opacity * presence * widgets.opacity;
     let field_unit = field_unit * field_motion.scale;
-    let (field_width, field_height) = (input.width * field_unit, input.height * field_unit);
+    let field_height = input.height * field_unit;
     let field = Spot {
         x: field_spot.x + field_motion.offset[0] + state.shake() * 14.0 * field_unit,
         y: field_spot.y + field_motion.offset[1],
         scale: field_spot.scale * field_motion.scale,
         ..field_spot
     };
+    // From a small pill with a lock to the whole field.
+    let expansion = if input.idle_width > 0.0 {
+        state.field_presence()
+    } else {
+        1.0
+    };
+    let field_width =
+        (input.idle_width + (input.width - input.idle_width) * expansion) * field_unit;
+    if expansion < 1.0 {
+        let color = input.placeholder_color.resolve(colors);
+        icons.push(Icon {
+            kind: IconKind::Lock,
+            x: field.x,
+            y: field.y,
+            size: input.size * field_unit,
+            rotation: 0.0,
+            // Gone before the first dot has settled in its place.
+            color: color.fade(field_opacity * (1.0 - 2.0 * expansion).max(0.0)),
+        });
+    }
     let is_error = matches!(state.message(), Some(m) if m.kind == MessageKind::Error);
     let border = if is_error {
         input.error_color.resolve(colors)
@@ -280,6 +318,7 @@ pub fn build_scene(
         shadow_color: ColorRef::TRANSPARENT,
         shadow_offset: [0.0; 2],
         shadow_blur: 0.0,
+        glass: false,
         enter: None,
     };
     match state.visible_input() {
@@ -326,7 +365,8 @@ pub fn build_scene(
         _ => {
             let color = input.placeholder_color;
             let style = field_style(color);
-            text(placeholder(state), &style, field, color.resolve(colors));
+            let color = color.resolve(colors).fade(expansion);
+            text(placeholder(state), &style, field, color);
         }
     }
 
@@ -349,7 +389,6 @@ pub fn build_scene(
         text("Caps Lock is on".into(), &style, spot, color);
     }
 
-    let mut icons = Vec::new();
     if let Some((mut highlight, mut gear)) = menu.draw_gear(config, (width, height)) {
         let motion = motion(&widgets.settings.enter);
         let [x, y] = motion.offset;
@@ -370,6 +409,7 @@ pub fn build_scene(
     Scene {
         background: colors.background,
         backdrop,
+        glass,
         rects,
         icons,
         texts,
@@ -647,5 +687,39 @@ mod tests {
         let state = state_with_input(PromptKind::Secret, "abc");
         let scene = scene_with(&state, config, 1920, 1080);
         assert_eq!(scene.rects[0].fill.a, 1.0);
+    }
+
+    #[test]
+    fn glass_rests_in_place_while_it_is_animated() {
+        let config = "[widgets.clock]\nglass = true\ncolor = \"#ffffff/50\"\nshadow_color = \"text\"\n\
+            enter = { effect = \"slide-down\", distance = 300, scale = 0.1 }\n\
+            [widgets.labels.animated]\nvisible = false";
+        let mut state = state_with_input(PromptKind::Secret, "");
+        let start = scene_with(&state, config, 1920, 1080);
+        assert!(start.texts.iter().all(|t| t.text != "12:34"));
+        let clock = &start.glass[0];
+        assert_eq!((clock.text.y, clock.text.size), (367.0, 128.0));
+        assert_eq!((clock.offset, clock.opacity), ([0.0, -300.0], 0.0));
+        assert!((clock.zoom - 0.1).abs() < 1e-5);
+        assert!((clock.text.color.a - 0.5).abs() < 1e-5);
+        (0..100).for_each(|_| state.step(0.01));
+        let rest = scene_with(&state, config, 1920, 1080);
+        assert_eq!(rest.glass[0].text, clock.text);
+        assert_eq!((rest.glass[0].opacity, rest.glass[0].zoom), (1.0, 1.0));
+    }
+
+    #[test]
+    fn an_idle_field_is_a_small_pill_with_a_lock() {
+        let config = "[widgets.input]\nidle_width = 50\nwidth = 300";
+        let mut state = state_with_input(PromptKind::Secret, "");
+        let idle = scene_with(&state, config, 1920, 1080);
+        assert_eq!((idle.rects[0].width, idle.rects[0].x), (50.0, 935.0));
+        assert!(idle.icons.iter().any(|i| i.kind == IconKind::Lock));
+        assert_eq!(find(&idle, "Password").color.a, 0.0);
+        state.on_key(Key::Text('a'));
+        (0..200).for_each(|_| state.step(0.01));
+        let open = scene_with(&state, config, 1920, 1080);
+        assert_eq!(open.rects[0].width, 300.0);
+        assert!(open.icons.iter().all(|i| i.kind != IconKind::Lock));
     }
 }

@@ -55,11 +55,14 @@ leave = 0
 # weight    100 (thin) to 900 (black); 400 is regular, 700 bold. The nearest one the font has is used
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
 # shadow_*  A shadow below the text: its colour, its offset as [right, down], and how far it spreads
+# glass     true fills the text with the blurred background; the opacity of `color` is then how much of
+#           it covers the glass, as in "text/60". Glass has no shadow
 # enter     How it appears, and in reverse leaves (see [animation]):
 #           effect    "none", "fade", "slide-down", "slide-up", "slide-left", "slide-right" or "zoom"
 #           delay     Milliseconds before it starts
 #           duration  Milliseconds
 #           distance  How far it slides
+#           scale     Size at the start, as a part of the full one; 1 if missing, 0.6 for "zoom"
 #           curve     "linear", "smooth", "overshoot" or "bounce"
 
 [widgets]
@@ -83,6 +86,7 @@ color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
 shadow_blur = 0
+glass = false
 # strftime format; "%I:%M %p" is a 12-hour clock
 format = "%H:%M"
 enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
@@ -101,6 +105,7 @@ color = "muted"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
 shadow_blur = 0
+glass = false
 format = "%A, %-d %B"
 enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
@@ -118,6 +123,7 @@ color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
 shadow_blur = 0
+glass = false
 enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
 
 # Errors, notices and the Caps Lock warning
@@ -135,6 +141,7 @@ color = "text"
 shadow_color = "#00000000"
 shadow_offset = [0, 0]
 shadow_blur = 0
+glass = false
 error_color = "error"
 caps_lock_color = "muted"
 enter = { effect = "fade", delay = 0, duration = 500, distance = 60, curve = "smooth" }
@@ -147,6 +154,8 @@ offset = [0, 130]
 scale = 1.0
 opacity = 1.0
 width = 340
+# While waiting for a password, with a lock instead of the placeholder; 0 for the full width
+idle_width = 0
 height = 56
 # Half the height makes a pill
 radius = 28

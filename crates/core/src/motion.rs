@@ -109,6 +109,8 @@ pub struct Enter {
     pub duration: u32,
     /// How far it slides.
     pub distance: f32,
+    /// Size at the start; by default only `zoom` changes it.
+    pub scale: Option<f32>,
     pub curve: Curve,
 }
 
@@ -119,6 +121,7 @@ impl Default for Enter {
             delay: 0,
             duration: 500,
             distance: 60.0,
+            scale: None,
             curve: Curve::default(),
         }
     }
@@ -160,8 +163,13 @@ impl Enter {
         };
         let away = 1.0 - self.curve.at(t) + leaving * leaving;
         let slide = self.distance * away;
+        let start = match self.effect {
+            Effect::None => 1.0,
+            Effect::Zoom => self.scale.unwrap_or(0.6),
+            _ => self.scale.unwrap_or(1.0),
+        };
         Motion {
-            opacity: Curve::Smooth.at(t) * (1.0 - leaving),
+            opacity: Curve::Smooth.at(t) * (1.0 - leaving.powi(3)),
             offset: match self.effect {
                 Effect::SlideDown => [0.0, -slide],
                 Effect::SlideUp => [0.0, slide],
@@ -169,10 +177,7 @@ impl Enter {
                 Effect::SlideRight => [-slide, 0.0],
                 Effect::None | Effect::Fade | Effect::Zoom => [0.0; 2],
             },
-            scale: match self.effect {
-                Effect::Zoom => 1.0 - 0.4 * away,
-                _ => 1.0,
-            },
+            scale: (1.0 - (1.0 - start) * away).max(0.0),
         }
     }
 }
@@ -208,19 +213,24 @@ mod tests {
                 delay: 200,
                 duration: 400,
                 distance: 100.0,
+                scale: Some(0.2),
                 curve,
             };
             for age in [0.0, 200.0] {
                 let motion = enter.motion(age, 0.0);
                 assert!(motion.opacity.abs() < 1e-5);
                 assert!((motion.offset[1] + 100.0).abs() < 1e-3);
+                assert!((motion.scale - 0.2).abs() < 1e-3);
             }
             let half = enter.motion(400.0, 0.0);
             assert!(half.opacity > 0.0 && half.opacity < 1.0);
             assert_eq!(enter.end(), 600);
             assert_eq!(enter.motion(600.0, 0.0).opacity, 1.0);
             assert!(enter.motion(600.0, 0.0).offset[1].abs() < 1e-3);
-            assert_eq!(enter.motion(600.0, 1.0).opacity, 0.0);
+            assert!((enter.motion(600.0, 0.0).scale - 1.0).abs() < 1e-5);
+            let gone = enter.motion(600.0, 1.0);
+            assert_eq!(gone.opacity, 0.0);
+            assert!((gone.scale - 0.2).abs() < 1e-3);
         }
     }
 

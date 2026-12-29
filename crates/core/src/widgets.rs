@@ -109,6 +109,7 @@ pub struct TextStyle<'a> {
     pub shadow_color: ColorRef,
     pub shadow_offset: [f32; 2],
     pub shadow_blur: f32,
+    pub glass: bool,
     /// `None` if the caller animates it.
     pub enter: Option<&'a Enter>,
 }
@@ -141,6 +142,8 @@ macro_rules! text_widget {
                 shadow_offset: [f32; 2] = [0.0, 0.0],
                 /// How far the shadow spreads.
                 shadow_blur: f32 = 0.0,
+                /// Fills the text with the blurred background, tinted by `color`. Has no shadow.
+                glass: bool = false,
                 enter: Enter = Enter::default(),
                 $($(#[$field_meta])* $field: $type = $default,)*
             }
@@ -162,6 +165,7 @@ macro_rules! text_widget {
                     shadow_color: self.shadow_color,
                     shadow_offset: self.shadow_offset,
                     shadow_blur: self.shadow_blur,
+                    glass: self.glass,
                     enter: Some(&self.enter),
                 }
             }
@@ -229,6 +233,8 @@ config! {
         scale: f32 = 1.0,
         opacity: f32 = 1.0,
         width: f32 = 340.0,
+        /// While waiting for a password, with a lock instead of the placeholder; 0 for `width`.
+        idle_width: f32 = 0.0,
         height: f32 = 56.0,
         /// Half the height makes a pill.
         radius: f32 = 28.0,
@@ -428,6 +434,7 @@ impl Widgets {
                 ("input.scale", input.scale, 0.1, 10.0),
                 ("input.opacity", input.opacity, 0.0, 1.0),
                 ("input.width", input.width, 100.0, 2000.0),
+                ("input.idle_width", input.idle_width, 0.0, 2000.0),
                 ("input.height", input.height, 24.0, 400.0),
                 ("input.radius", input.radius, 0.0, 200.0),
                 ("input.border_width", input.border_width, 0.0, 50.0),
@@ -453,6 +460,12 @@ impl Widgets {
                     6e4,
                 ),
                 (format!("{name}.enter.distance"), enter.distance, 0.0, 1e4),
+                (
+                    format!("{name}.enter.scale"),
+                    enter.scale.unwrap_or(1.0),
+                    0.0,
+                    10.0,
+                ),
             ]);
         }
         for (name, value, min, max) in limits {

@@ -161,7 +161,25 @@ shadow_color = "#000000/50"
 shadow_blur = 16
 ```
 
-[pixie.toml](../dist/themes/pixie.toml) uses all of these together.
+A clock of frosted glass that grows out of the top edge:
+
+```toml
+[widgets.clock]
+glass = true
+color = "text/60"
+enter = { effect = "slide-down", distance = 400, scale = 0.1, duration = 900 }
+```
+
+A password field that is a small pill with a lock until you type:
+
+```toml
+[widgets.input]
+anchor = "top"
+offset = [0, 42]
+idle_width = 52
+```
+
+[pixie.toml](../dist/themes/pixie.toml) and [glass.toml](../dist/themes/glass.toml) put these together.
 
 ## Share parts between themes
 

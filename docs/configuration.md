@@ -20,7 +20,8 @@ For a walk through the most useful options, see [Making a theme](themes.md).
 | [config.toml](../dist/config.toml) | The lockscreen and the greeter |
 | [theme.toml](../dist/theme.toml) | One line that names the theme in use |
 | [themes/default.toml](../dist/themes/default.toml) | The default theme, with every option |
-| [themes/pixie.toml](../dist/themes/pixie.toml) | Another theme, after a hyprlock one |
+| [themes/pixie.toml](../dist/themes/pixie.toml) | A stacked clock, after a hyprlock theme |
+| [themes/glass.toml](../dist/themes/glass.toml) | A clock of frosted glass that grows out of the password field |
 
 They are in `/etc/mlock` for the greeter and the lockscreen, and in `~/.config/mlock` (or
 `$XDG_CONFIG_HOME/mlock`) for the lockscreen alone. Every file and every option may be missing. With
@@ -167,6 +168,7 @@ The clock, the date, the username, the message and the labels all have these:
 | `shadow_color` | A colour; the default is transparent, for no shadow |
 | `shadow_offset` | `[right, down]` from the text |
 | `shadow_blur` | How far the shadow spreads, 0 to 200 |
+| `glass` | `true` fills the text with the blurred background. The opacity of `color` is then how much of it covers the glass, as in `"text/60"`. Glass has no shadow |
 | `enter` | How it appears, see [below](#enter) |
 
 All lengths are pixels on a 1080p monitor and scale with the height of the real one. On narrow, upright
@@ -200,6 +202,7 @@ enter = { effect = "slide-down", distance = 420, duration = 900, delay = 120, cu
 | `delay` | `0` | Milliseconds before it starts |
 | `duration` | `500` | Milliseconds |
 | `distance` | `60` | How far it slides |
+| `scale` | not set | Size at the start, as a part of the full one, 0 to 10. Without it only `"zoom"` changes the size, from 0.6 |
 | `curve` | `"smooth"` | `"linear"`, `"smooth"` (slows down), `"overshoot"` (goes a little too far and returns), `"bounce"` |
 
 With `animation.leave`, widgets leave in the opposite direction. Widgets do not carry each other along
@@ -266,6 +269,7 @@ Defaults of the others: `anchor = "input"`, `offset = [0, 60]`, `size = 18`, `we
 | `scale` | `1.0` | 0.1 to 10 |
 | `opacity` | `1.0` | 0 to 1 |
 | `width` | `340` | 100 to 2000 |
+| `idle_width` | `0` | If set, the field shrinks to this width and shows a lock while it waits for a password; up to 2000 |
 | `height` | `56` | 24 to 400 |
 | `radius` | `28` | Of the corners, 0 to 200; half the height makes a pill |
 | `fill` | `"field"` | |

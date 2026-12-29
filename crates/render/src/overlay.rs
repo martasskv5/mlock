@@ -53,6 +53,8 @@ pub(crate) struct OverlayTargets {
     quarter_a_view: wgpu::TextureView,
     quarter_b_view: wgpu::TextureView,
     pub base_blit_bind: wgpu::BindGroup,
+    /// For the shapes of glass text; only if asked for.
+    pub mask: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     base_blur_bind: wgpu::BindGroup,
     pub quarter_a_bind: wgpu::BindGroup,
     quarter_b_bind: wgpu::BindGroup,
@@ -247,14 +249,16 @@ fn blur_pipeline(
 
 pub(crate) struct OverlayCache {
     entries: HashMap<(u32, u32, wgpu::TextureFormat), OverlayTargets>,
+    has_mask: bool,
     /// Consecutive frames without an overlay.
     unused_frames: u32,
 }
 
 impl OverlayCache {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(has_mask: bool) -> Self {
         Self {
             entries: HashMap::new(),
+            has_mask,
             unused_frames: 0,
         }
     }
@@ -284,9 +288,19 @@ impl OverlayCache {
         if self.entries.len() >= MAX_CACHED_SIZES && !self.entries.contains_key(&key) {
             self.entries.clear();
         }
-        self.entries
-            .entry(key)
-            .or_insert_with(|| create_targets(device, renderer, format, width, height))
+        let has_mask = self.has_mask;
+        self.entries.entry(key).or_insert_with(|| {
+            let mut targets = create_targets(device, renderer, format, width, height);
+            if has_mask {
+                let mask = create_texture(device, "mlock glass mask", width, height, format);
+                let view = mask.create_view(&wgpu::TextureViewDescriptor::default());
+                let layout = &renderer.blur_layout;
+                let bind =
+                    blur_bind_group(device, "mlock glass mask", layout, &view, &renderer.sampler);
+                targets.mask = Some((view, bind));
+            }
+            targets
+        })
     }
 }
 
@@ -354,6 +368,7 @@ fn create_targets(
         quarter_a_view,
         quarter_b_view,
         base_blit_bind,
+        mask: None,
         base_blur_bind,
         quarter_a_bind,
         quarter_b_bind,

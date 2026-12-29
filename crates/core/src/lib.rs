@@ -23,7 +23,7 @@ pub use auth::{AuthStep, MessageKind, PromptKind};
 pub use capabilities::SessionCapabilities;
 pub use config::Config;
 pub use scene::{
-    BackdropInputs, Color, Icon, IconKind, Overlay, RectShape, Scene, TextAlign, TextRun,
+    BackdropInputs, Color, GlassText, Icon, IconKind, Overlay, RectShape, Scene, TextAlign, TextRun,
 };
 pub use secret::{Secret, SecretBuffer};
 pub use spring::Spring;

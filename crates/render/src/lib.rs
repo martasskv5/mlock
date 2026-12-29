@@ -1,6 +1,7 @@
 //! The one Vulkan renderer shared by every mode and output.
 
 mod backdrop;
+mod glass;
 mod icons;
 mod overlay;
 mod rects;
@@ -13,12 +14,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use glass::GlassInstance;
 use glyphon::{
     Cache, FontSystem, Resolution, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
     Viewport,
 };
 use icons::{ICON_ATTRIBUTES, IconInstance};
-use mlock_core::{RectShape, Scene, TextAlign, TextRun, axes::Axes};
+use mlock_core::{GlassText, RectShape, Scene, TextRun, axes::Axes};
 use overlay::{OverlayCache, OverlayRenderer, PanelInstance};
 use rects::{RECT_ATTRIBUTES, RectInstance};
 use text::{CachedText, TextKey};
@@ -52,14 +54,19 @@ pub enum FrameOutcome {
     Skipped,
 }
 
+/// More glass texts than that are not drawn.
+const MAX_GLASS: usize = 64;
+
 struct FormatResources {
     rect_pipeline: wgpu::RenderPipeline,
     icon_pipeline: wgpu::RenderPipeline,
     panel_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
+    glass_pipeline: wgpu::RenderPipeline,
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     overlay_text_renderer: TextRenderer,
+    glass_text_renderer: TextRenderer,
     viewport: Viewport,
 }
 
@@ -68,6 +75,14 @@ struct TextPlacement {
     left: f32,
     top: f32,
     color: mlock_core::Color,
+}
+
+#[derive(Clone, Copy)]
+enum TextLayer<'a> {
+    Glass,
+    Base,
+    /// Clipped to the panel.
+    Overlay(&'a RectShape),
 }
 
 /// Owns the only `wgpu::Instance` and `wgpu::Device`, the pipelines and the glyph atlas.
@@ -81,11 +96,16 @@ pub struct Renderer {
     rect_pipeline_layout: wgpu::PipelineLayout,
     panel_pipeline_layout: wgpu::PipelineLayout,
     blit_pipeline_layout: wgpu::PipelineLayout,
+    glass_shader: wgpu::ShaderModule,
+    glass_pipeline_layout: wgpu::PipelineLayout,
     viewport_buffer: wgpu::Buffer,
     viewport_bind_group: wgpu::BindGroup,
     backdrop: backdrop::BackdropRenderer,
     overlay_renderer: OverlayRenderer,
     overlay_cache: OverlayCache,
+    /// Like `overlay_cache`, for the backdrop below glass text.
+    glass_cache: OverlayCache,
+    glass_buffer: wgpu::Buffer,
     formats: HashMap<wgpu::TextureFormat, FormatResources>,
     rect_buffer: wgpu::Buffer,
     rect_buffer_size: u64,
@@ -148,6 +168,8 @@ impl Renderer {
 
         device.on_uncaptured_error(Arc::new(|error| {
             log::error!("wgpu uncaptured error: {error}");
+            #[cfg(test)]
+            eprintln!("wgpu uncaptured error: {error}");
         }));
 
         let rect_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -184,6 +206,20 @@ impl Renderer {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mlock panel pipeline layout"),
                 bind_group_layouts: &[Some(&viewport_layout), Some(&overlay_renderer.blur_layout)],
+                immediate_size: 0,
+            });
+        let glass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mlock glass shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()),
+        });
+        let glass_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mlock glass pipeline layout"),
+                bind_group_layouts: &[
+                    Some(&viewport_layout),
+                    Some(&overlay_renderer.blur_layout),
+                    Some(&overlay_renderer.blur_layout),
+                ],
                 immediate_size: 0,
             });
         let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -232,6 +268,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let glass_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mlock glass instances"),
+            size: (MAX_GLASS * std::mem::size_of::<GlassInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let glyphon_cache = Cache::new(&device);
         let backdrop = backdrop::BackdropRenderer::new(&device);
 
@@ -245,11 +287,15 @@ impl Renderer {
             rect_pipeline_layout,
             panel_pipeline_layout,
             blit_pipeline_layout,
+            glass_shader,
+            glass_pipeline_layout,
             viewport_buffer,
             viewport_bind_group,
             backdrop,
             overlay_renderer,
-            overlay_cache: OverlayCache::new(),
+            overlay_cache: OverlayCache::new(false),
+            glass_cache: OverlayCache::new(true),
+            glass_buffer,
             formats: HashMap::new(),
             rect_buffer,
             rect_buffer_size,
@@ -647,6 +693,45 @@ impl Renderer {
                 cache: None,
             });
 
+        let glass_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mlock glass pipeline"),
+                layout: Some(&self.glass_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.glass_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<GlassInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &RECT_ATTRIBUTES,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.glass_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    strip_index_format: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+
         let blit_pipeline = self
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -706,6 +791,15 @@ impl Renderer {
             },
             None,
         );
+        let glass_text_renderer = TextRenderer::new(
+            &mut text_atlas,
+            &self.device,
+            wgpu::MultisampleState {
+                count: 1,
+                ..Default::default()
+            },
+            None,
+        );
         let viewport = Viewport::new(&self.device, &self.glyphon_cache);
 
         FormatResources {
@@ -713,9 +807,11 @@ impl Renderer {
             icon_pipeline,
             panel_pipeline,
             blit_pipeline,
+            glass_pipeline,
             text_atlas,
             text_renderer,
             overlay_text_renderer,
+            glass_text_renderer,
             viewport,
         }
     }
@@ -727,8 +823,7 @@ impl Renderer {
         height: u32,
         texts: &[TextRun],
         frame: u64,
-        // Set for the overlay's texts, which are clipped to its panel.
-        panel: Option<&RectShape>,
+        layer: TextLayer,
     ) -> Result<(), RenderError> {
         let mut placements = Vec::with_capacity(texts.len());
         {
@@ -750,11 +845,7 @@ impl Renderer {
                     }
                 };
                 entry.last_used = frame;
-                let left = match run.align {
-                    TextAlign::Left => run.x,
-                    TextAlign::Center => run.x - entry.width * 0.5,
-                    TextAlign::Right => run.x - entry.width,
-                };
+                let left = run.align.left(run.x, entry.width);
                 placements.push(TextPlacement {
                     key,
                     left,
@@ -786,7 +877,7 @@ impl Renderer {
             right: i32::try_from(width).unwrap_or(i32::MAX),
             bottom: i32::try_from(height).unwrap_or(i32::MAX),
         };
-        if let Some(panel) = panel {
+        if let TextLayer::Overlay(panel) = layer {
             bounds.left = bounds.left.max(panel.x as i32);
             bounds.top = bounds.top.max(panel.y as i32);
             bounds.right = bounds.right.min((panel.x + panel.width) as i32);
@@ -804,10 +895,10 @@ impl Renderer {
                 custom_glyphs: &[],
             })
         });
-        let renderer = if panel.is_some() {
-            &mut resources.overlay_text_renderer
-        } else {
-            &mut resources.text_renderer
+        let renderer = match layer {
+            TextLayer::Glass => &mut resources.glass_text_renderer,
+            TextLayer::Base => &mut resources.text_renderer,
+            TextLayer::Overlay(_) => &mut resources.overlay_text_renderer,
         };
         renderer
             .prepare(
@@ -823,6 +914,43 @@ impl Renderer {
         Ok(())
     }
 
+    /// Returns the number of texts to draw.
+    fn prepare_glass(
+        &mut self,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        glass: &[GlassText],
+        frame: u64,
+    ) -> Result<u32, RenderError> {
+        let glass = &glass[..glass.len().min(MAX_GLASS)];
+        if glass.is_empty() {
+            return Ok(0);
+        }
+        let texts: Vec<_> = glass
+            .iter()
+            .enumerate()
+            .map(|(index, glass)| TextRun {
+                color: glass::channel_color(index),
+                ..glass.text.clone()
+            })
+            .collect();
+        self.prepare_text(format, width, height, &texts, frame, TextLayer::Glass)?;
+        let instances: Vec<_> = glass
+            .iter()
+            .enumerate()
+            .map(|(index, glass)| {
+                let text = &glass.text;
+                let cached = self.text_cache.get(&TextKey::new(text));
+                let width = cached.map_or(0.0, |cached| cached.width);
+                GlassInstance::new(index, glass, text.align.left(text.x, width), width)
+            })
+            .collect();
+        self.queue
+            .write_buffer(&self.glass_buffer, 0, bytemuck::cast_slice(&instances));
+        Ok(instances.len() as u32)
+    }
+
     fn draw_scene(
         &mut self,
         target: &wgpu::TextureView,
@@ -834,6 +962,7 @@ impl Renderer {
         self.ensure_format_resources(format);
         let scene_overlay = scene.overlay.as_ref();
         self.overlay_cache.note_frame(scene_overlay.is_some());
+        self.glass_cache.note_frame(!scene.glass.is_empty());
 
         self.rect_data.clear();
         self.rect_data
@@ -897,7 +1026,7 @@ impl Renderer {
 
         let frame = self.text_frame;
         self.text_frame = self.text_frame.wrapping_add(1);
-        self.prepare_text(format, width, height, &scene.texts, frame, None)?;
+        self.prepare_text(format, width, height, &scene.texts, frame, TextLayer::Base)?;
         if let Some(overlay) = scene_overlay {
             self.prepare_text(
                 format,
@@ -905,9 +1034,10 @@ impl Renderer {
                 height,
                 &overlay.texts,
                 frame,
-                Some(&overlay.panel),
+                TextLayer::Overlay(&overlay.panel),
             )?;
         }
+        let glass_count = self.prepare_glass(format, width, height, &scene.glass, frame)?;
         self.backdrop
             .prepare(&self.device, &self.queue, format, width, height, scene);
 
@@ -922,6 +1052,8 @@ impl Renderer {
             backdrop,
             overlay_renderer,
             overlay_cache,
+            glass_cache,
+            glass_buffer,
             ..
         } = self;
         let viewport_bind_group = &*viewport_bind_group;
@@ -950,11 +1082,41 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("mlock-render"),
         });
+        let clear = clear_color(scene.background);
+        let glass = (glass_count > 0)
+            .then(|| glass_cache.targets(device, overlay_renderer, format, width, height));
+        if let Some(glass) = glass {
+            let view = &glass.base_view;
+            let mut pass = begin_pass(&mut encoder, "mlock backdrop pass", view, clear);
+            backdrop.draw(&mut pass, format);
+            drop(pass);
+            overlay_renderer.blur(&mut encoder, glass);
+        }
+        let mask = glass.and_then(|glass| glass.mask.as_ref());
+        if let Some((view, _)) = mask {
+            let clear = wgpu::Color::TRANSPARENT;
+            let mut pass = begin_pass(&mut encoder, "mlock glass mask pass", view, clear);
+            resources
+                .glass_text_renderer
+                .render(&resources.text_atlas, &resources.viewport, &mut pass)
+                .map_err(text_error)?;
+        }
         {
             let view = targets.map_or(target, |targets| &targets.base_view);
-            let clear = clear_color(scene.background);
             let mut pass = begin_pass(&mut encoder, "mlock base pass", view, clear);
-            backdrop.draw(&mut pass, format);
+            if let (Some(glass), Some((_, mask))) = (glass, mask) {
+                pass.set_pipeline(&resources.blit_pipeline);
+                pass.set_bind_group(0, Some(&glass.base_blit_bind), &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&resources.glass_pipeline);
+                pass.set_bind_group(0, Some(viewport_bind_group), &[]);
+                pass.set_bind_group(1, Some(&glass.quarter_a_bind), &[]);
+                pass.set_bind_group(2, Some(mask), &[]);
+                pass.set_vertex_buffer(0, glass_buffer.slice(..));
+                pass.draw(0..4, 0..glass_count);
+            } else {
+                backdrop.draw(&mut pass, format);
+            }
             draw_shapes(&mut pass, 0..base_rect_count, 0..base_icon_count);
             resources
                 .text_renderer
@@ -1108,6 +1270,7 @@ mod tests {
         Scene {
             background,
             backdrop: Default::default(),
+            glass: Vec::new(),
             icons: Vec::new(),
             overlay: None,
             rects,
@@ -1119,6 +1282,7 @@ mod tests {
         Scene {
             background,
             backdrop: Default::default(),
+            glass: Vec::new(),
             icons,
             overlay: None,
             rects: Vec::new(),
@@ -1158,6 +1322,7 @@ mod tests {
         Scene {
             background,
             backdrop: inputs,
+            glass: Vec::new(),
             icons: Vec::new(),
             overlay: None,
             rects: Vec::new(),
@@ -1579,6 +1744,7 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(0, 0, 0),
             backdrop: BackdropInputs::default(),
+            glass: Vec::new(),
             icons: Vec::new(),
             overlay: None,
             rects: vec![rect],
@@ -1772,6 +1938,7 @@ mod tests {
             &Scene {
                 background,
                 backdrop: Default::default(),
+                glass: Vec::new(),
                 rects: vec![right_half],
                 icons: Vec::new(),
                 texts: Vec::new(),
@@ -1825,6 +1992,7 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(0, 0, 0),
             backdrop: Default::default(),
+            glass: Vec::new(),
             rects: Vec::new(),
             icons: Vec::new(),
             texts: Vec::new(),
@@ -1846,6 +2014,7 @@ mod tests {
             let scene = Scene {
                 background,
                 backdrop: Default::default(),
+                glass: Vec::new(),
                 rects: vec![white],
                 icons: Vec::new(),
                 texts: Vec::new(),
@@ -1900,6 +2069,7 @@ mod tests {
         let scene = Scene {
             background,
             backdrop: Default::default(),
+            glass: Vec::new(),
             rects: Vec::new(),
             icons: Vec::new(),
             texts: vec![base_text],
@@ -1959,6 +2129,7 @@ mod tests {
             &Scene {
                 background,
                 backdrop: Default::default(),
+                glass: Vec::new(),
                 rects: Vec::new(),
                 icons: vec![base_icon],
                 texts: Vec::new(),
@@ -1989,6 +2160,7 @@ mod tests {
         let scene = Scene {
             background: Color::rgb8(30, 60, 90),
             backdrop: Default::default(),
+            glass: Vec::new(),
             rects: vec![solid_rect(
                 0.0,
                 0.0,
@@ -2012,5 +2184,50 @@ mod tests {
         let third = render(&scene, 200, 100);
         assert_eq!(first.len(), 200 * 100 * 4);
         assert_eq!(first, third);
+    }
+
+    #[test]
+    fn glass_text_shows_the_blurred_backdrop_and_its_tint() {
+        let (width, height) = (640, 360);
+        let mut renderer = BackdropGuard::new();
+        // Stripes that the blur mixes to an even grey.
+        renderer
+            .set_backdrop(Backdrop::Shader(
+                "fn background(position: vec2<f32>) -> vec3<f32> { return vec3<f32>(step(4.0, position.x % 8.0)); }"
+                    .into(),
+            ))
+            .unwrap();
+        let mut render = |tint: f32, offset: [f32; 2], zoom: f32| {
+            let mut scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
+            scene.glass.push(GlassText {
+                text: TextRun {
+                    // A full block, so that its middle is certainly covered.
+                    text: "\u{2588}".into(),
+                    size: 200.0,
+                    color: Color::rgb8(255, 0, 0).fade(tint),
+                    ..centered_run("", 320.0, 180.0)
+                },
+                opacity: 1.0,
+                offset,
+                zoom,
+            });
+            renderer.render_to_image(&scene, width, height).unwrap()
+        };
+        let rest = [0.0; 2];
+        let clear = render(0.0, rest, 1.0);
+        for x in 316..324 {
+            assert_pixel_near(pixel(&clear, width, x, 180), [128, 128, 128, 255], 12);
+        }
+        let outside = [
+            pixel(&clear, width, 9, 180)[0],
+            pixel(&clear, width, 13, 180)[0],
+        ];
+        assert_eq!(outside, [0, 255]);
+        let tinted = render(1.0, rest, 1.0);
+        assert_pixel_near(pixel(&tinted, width, 320, 180), [255, 0, 0, 255], 1);
+        let moved = render(1.0, [200.0, 0.0], 0.2);
+        assert_pixel_near(pixel(&moved, width, 520, 180), [255, 0, 0, 255], 1);
+        let is_red = |x| pixel(&moved, width, x, 180)[..2] == [255, 0];
+        assert!(!(270..370).any(is_red) && !(550..640).any(is_red));
     }
 }

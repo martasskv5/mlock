@@ -28,6 +28,7 @@ impl IconInstance {
         let kind = match icon.kind {
             IconKind::Gear => 0.0,
             IconKind::Check => 1.0,
+            IconKind::Lock => 2.0,
         };
         Some(Self {
             geometry: [icon.x, icon.y, icon.size, icon.rotation],
