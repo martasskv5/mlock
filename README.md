@@ -51,3 +51,7 @@ invisible niri, which needs `weston`) that has no access to your session.
 - `crates/app`: CLI, Wayland client, preview
 
 The website is built from `docs` with [mdBook](https://rust-lang.github.io/mdBook/): `mdbook serve`.
+
+## License
+
+[MIT](LICENSE). The wallpapers in the pictures of the documentation belong to their authors.

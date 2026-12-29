@@ -15,7 +15,7 @@ fi
 
 rm -rf "$out"
 mkdir -p "$out/mlock"
-cp target/dist-build/release/mlock install.sh "$out/mlock"
+cp target/dist-build/release/mlock install.sh LICENSE "$out/mlock"
 cp -r dist "$out/mlock/dist"
 tar -C "$out" --owner=0 --group=0 --numeric-owner --sort=name -czf "$out/$archive" mlock
 rm -r "$out/mlock"

@@ -3,6 +3,7 @@ name = "mlock-auth"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 greetd_ipc.workspace = true
