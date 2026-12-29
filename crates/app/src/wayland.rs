@@ -212,6 +212,7 @@ pub fn run(
         xdg_shell = XdgShell::bind(&globals, &qh)?;
         app.add_window(&qh, &xdg_shell);
     }
+    app.report_missing_fonts();
     app.perform(first_action);
 
     WaylandSource::new(conn, queue)
@@ -465,6 +466,15 @@ impl App {
         self.state.step(dt);
         self.menu.step(dt);
         self.last_step = now;
+    }
+
+    fn report_missing_fonts(&mut self) {
+        let fonts = self.config.widgets.fonts();
+        if let Some(font) = fonts.into_iter().find(|font| !self.renderer.has_font(font)) {
+            let problem = format!("The font \"{font}\" is not installed");
+            log::warn!("{problem}; using the sans-serif font");
+            self.state.notify(&problem);
+        }
     }
 
     fn on_backdrop(&mut self, loaded: backdrop::Loaded) {

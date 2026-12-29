@@ -261,6 +261,19 @@ impl Widgets {
         if own.is_empty() { &self.font } else { own }
     }
 
+    /// Every configured family; a font used by several widgets repeats.
+    pub fn fonts(&self) -> [&str; 7] {
+        [
+            &self.font,
+            self.font(&self.clock.font),
+            self.font(&self.date.font),
+            self.font(&self.username.font),
+            self.font(&self.message.font),
+            self.font(&self.input.font),
+            self.font(&self.settings.font),
+        ]
+    }
+
     /// Returns what is wrong.
     pub(crate) fn validate(&self) -> Result<(), String> {
         for (name, format) in [("clock", &self.clock.format), ("date", &self.date.format)] {

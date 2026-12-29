@@ -335,6 +335,11 @@ impl Renderer {
         Ok(OutputSurface { surface, config })
     }
 
+    /// Whether text in `family` will use it instead of falling back to the sans-serif font.
+    pub fn has_font(&self, family: &str) -> bool {
+        text::find_family(self.font_system.db(), family).is_some()
+    }
+
     /// Replaces the backdrop on every output. On error nothing is drawn behind the UI but
     /// `Scene::background`.
     pub fn set_backdrop(&mut self, backdrop: Backdrop) -> Result<(), RenderError> {

@@ -9,9 +9,9 @@
 # offset    [right, down] from the anchor; negative numbers go left and up
 # scale     Size of the whole widget, 0.1 to 10
 # opacity   0 to 1
-# font      Family name; "" uses the one below
+# font      Family name as listed by `fc-list : family`; "" uses the one below
 # size      Font size
-# weight    100 (thin) to 900 (black); 400 is regular, 700 bold
+# weight    100 (thin) to 900 (black); 400 is regular, 700 bold. The nearest one the font has is used
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
 
 [widgets]

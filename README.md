@@ -141,6 +141,9 @@ from `/etc` does not work either. To give it your look, copy the files after cha
 sudo install -Dm644 -t /etc/mlock ~/.config/mlock/*.toml
 ```
 
+Fonts in `~/.local/share/fonts` are missing there for the same reason; install them in
+`/usr/local/share/fonts` for the greeter.
+
 A path starting with `~/` works in your lockscreen but not in the greeter, which then shows a plain
 background; put a shared wallpaper in `/etc/mlock/`.
 

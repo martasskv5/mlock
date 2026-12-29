@@ -1,4 +1,8 @@
-use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
+use glyphon::{
+    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight, Wrap,
+    cosmic_text::skrifa::{FontRef, MetadataProvider, Tag},
+    fontdb::{Database, FaceInfo},
+};
 use mlock_core::TextRun;
 
 /// Cache key for a shaped single-line text buffer.
@@ -36,13 +40,14 @@ impl CachedText {
         buffer.set_wrap(Wrap::None);
         buffer.set_size(None, None);
 
-        let family = match run.family.as_str() {
-            "sans-serif" => Family::SansSerif,
-            "serif" => Family::Serif,
-            "monospace" => Family::Monospace,
-            name => Family::Name(name),
-        };
-        let attrs = Attrs::new().family(family).weight(Weight(run.weight));
+        let db = font_system.db();
+        let family = find_family(db, &run.family)
+            .unwrap_or_else(|| db.family_name(&Family::SansSerif))
+            .to_owned();
+        let weight = nearest_weight(db, &family, run.weight);
+        let attrs = Attrs::new()
+            .family(Family::Name(&family))
+            .weight(Weight(weight));
         buffer.set_text(&run.text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(font_system, false);
 
@@ -58,5 +63,98 @@ impl CachedText {
             width,
             last_used: 0,
         }
+    }
+}
+
+/// The installed family called `name`, ignoring case, spaces, hyphens and underscores.
+pub(crate) fn find_family<'a>(db: &'a Database, name: &str) -> Option<&'a str> {
+    let name = match name {
+        "sans-serif" => db.family_name(&Family::SansSerif),
+        "serif" => db.family_name(&Family::Serif),
+        "monospace" => db.family_name(&Family::Monospace),
+        name => name,
+    };
+    let simplify = |name: &str| {
+        name.chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_'))
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let families = || {
+        db.faces()
+            .flat_map(|face| &face.families)
+            .map(|(family, _)| family.as_str())
+    };
+    let wanted = simplify(name);
+    families()
+        .find(|family| *family == name)
+        .or_else(|| families().find(|family| simplify(family) == wanted))
+}
+
+/// cosmic-text passes over a family that lacks the exact weight, so ask for one that it has.
+fn nearest_weight(db: &Database, family: &str, weight: u16) -> u16 {
+    db.faces()
+        .filter(|face| face.families.iter().any(|(name, _)| name == family))
+        .map(|face| {
+            let (min, max) = weight_range(db, face);
+            (face.style != Style::Normal, weight.max(min).min(max))
+        })
+        .min_by_key(|&(is_slanted, available)| (is_slanted, available.abs_diff(weight)))
+        .map_or(weight, |(_, available)| available)
+}
+
+fn weight_range(db: &Database, face: &FaceInfo) -> (u16, u16) {
+    db.with_face_data(face.id, |data, index| {
+        let font = FontRef::from_index(data, index).ok()?;
+        let axis = font.axes().get_by_tag(Tag::new(b"wght"))?;
+        Some((axis.min_value() as u16, axis.max_value() as u16))
+    })
+    .flatten()
+    .unwrap_or((face.weight.0, face.weight.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glyphon::fontdb::{ID, Language, Source, Stretch};
+
+    fn database(weights: &[(u16, Style)]) -> Database {
+        let mut db = Database::new();
+        for &(weight, style) in weights {
+            db.push_face_info(FaceInfo {
+                id: ID::dummy(),
+                source: Source::Binary(std::sync::Arc::new(Vec::new())),
+                index: 0,
+                families: vec![("Some Soft".into(), Language::English_UnitedStates)],
+                post_script_name: "SomeSoft".into(),
+                style,
+                weight: Weight(weight),
+                stretch: Stretch::Normal,
+                monospaced: false,
+            });
+        }
+        db
+    }
+
+    #[test]
+    fn finds_families_by_similar_names() {
+        let db = database(&[(400, Style::Normal)]);
+        for name in ["Some Soft", "somesoft", "SomeSoft", "some-soft"] {
+            assert_eq!(find_family(&db, name), Some("Some Soft"), "{name}");
+        }
+        assert_eq!(find_family(&db, "Some"), None);
+    }
+
+    #[test]
+    fn uses_the_nearest_installed_weight() {
+        let bold = database(&[(700, Style::Normal)]);
+        assert_eq!(nearest_weight(&bold, "Some Soft", 200), 700);
+        let mixed = database(&[
+            (300, Style::Normal),
+            (600, Style::Italic),
+            (700, Style::Normal),
+        ]);
+        assert_eq!(nearest_weight(&mixed, "Some Soft", 600), 700);
+        assert_eq!(nearest_weight(&mixed, "Some Soft", 400), 300);
     }
 }
