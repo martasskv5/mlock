@@ -8,7 +8,7 @@ renderer and share one theme.
 - **Themes in plain TOML.** Place, size, font, colour and animation of every widget, in a file you can
   keep in your dotfiles.
 - **More than a clock.** Texts from commands, images, shapes, figlet letters, frosted glass, a music card.
-- **Moving backgrounds.** Wallpapers, the blurred desktop, or shaders, including your own.
+- **Moving backgrounds.** Videos, the blurred desktop, or shaders, including your own.
 - **Nothing left running.** mlock starts to lock, and exits after unlocking.
 - **Light.** The login screen is there in a fifth of a second and takes 83 MB, see
   [the comparison with SDDM](performance.md).

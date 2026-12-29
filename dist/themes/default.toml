@@ -2,18 +2,21 @@
 # theme, and name it in theme.toml.
 
 [background]
-# The first of these that is set and can be loaded is shown: desktop, image, shader, colors.background.
+# The first of these that is set and can be loaded is shown: desktop, video, image, shader,
+# colors.background.
 # true shows what was on the screen before locking. Set `blur` to at least 40 to make it unreadable
 desktop = false
+# A video or GIF, absolute or starting with ~/. Repeats without sound. Needs ffmpeg
+video = ""
 # PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
 image = ""
 # "aurora", "waves", "starfield", or the path of a .wgsl file, absolute or starting with ~/
 shader = ""
-# Blur radius of the desktop or image in pixels, 0 to 200
+# Blur radius of the desktop, video or image in pixels, 0 to 200
 blur = 0.0
 # Fade towards colors.background for legibility, 0 to 1
 dim = 0.3
-# Freeze the shader after this many seconds without input; 0 never does
+# Freeze the shader or video after this many seconds without input; 0 never does
 pause_after = 60
 
 # The palette. Widgets refer to these names, so a different palette changes everything at once.

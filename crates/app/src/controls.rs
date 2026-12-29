@@ -32,6 +32,7 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
         label: "Plain colour".into(),
         config: BackgroundConfig {
             desktop: false,
+            video: PathBuf::new(),
             image: PathBuf::new(),
             shader: String::new(),
             ..config.clone()
@@ -44,11 +45,21 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
             config: config.clone(),
         });
     }
+    if config.has_video() {
+        presets.push(Preset {
+            label: "Video".into(),
+            config: BackgroundConfig {
+                desktop: false,
+                ..config.clone()
+            },
+        });
+    }
     if config.has_image() {
         presets.push(Preset {
             label: "Wallpaper".into(),
             config: BackgroundConfig {
                 desktop: false,
+                video: PathBuf::new(),
                 ..config.clone()
             },
         });
@@ -66,6 +77,7 @@ pub fn presets(config: &BackgroundConfig) -> (Vec<Preset>, usize) {
         label,
         config: BackgroundConfig {
             desktop: false,
+            video: PathBuf::new(),
             image: PathBuf::new(),
             shader: shader.into(),
             ..config.clone()

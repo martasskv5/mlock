@@ -6,6 +6,7 @@ use mlock_core::Scene;
 
 use crate::images::upload;
 use crate::shaders;
+use crate::video::{Video, VideoFrame};
 use crate::wallpaper::Picture;
 use crate::{Backdrop, RenderError};
 
@@ -76,6 +77,7 @@ struct ActiveBackdrop {
 enum ActiveKind {
     /// At least one.
     Images(Vec<wgpu::BindGroup>),
+    Video(Box<Video>),
     Shader {
         module: wgpu::ShaderModule,
         bind_group: wgpu::BindGroup,
@@ -208,11 +210,30 @@ impl BackdropRenderer {
                 self.active = Some(active);
                 Ok(())
             }
+            Backdrop::Video(frame) => {
+                let video = Video::new(device, queue, &self.uniform_buffer, &frame)?;
+                self.active = Some(ActiveBackdrop {
+                    kind: ActiveKind::Video(video.into()),
+                    // Made by `prepare` in the format of the output.
+                    pipelines: HashMap::new(),
+                });
+                Ok(())
+            }
             Backdrop::Shader(source) => {
                 let active = self.create_shader(device, &source)?;
                 self.active = Some(active);
                 Ok(())
             }
+        }
+    }
+
+    pub(crate) fn update_video(&self, queue: &wgpu::Queue, frame: &VideoFrame) {
+        if let Some(ActiveBackdrop {
+            kind: ActiveKind::Video(video),
+            ..
+        }) = &self.active
+        {
+            video.update(queue, frame);
         }
     }
 
@@ -347,6 +368,15 @@ impl BackdropRenderer {
                     "mlock_image_vertex",
                     "mlock_image_fragment",
                 ),
+                ActiveKind::Video(video) => build_pipeline(
+                    device,
+                    &video.module,
+                    &video.pipeline_layout,
+                    format,
+                    "mlock video pipeline",
+                    "mlock_video_vertex",
+                    "mlock_video_fragment",
+                ),
                 ActiveKind::Shader { module, .. } => build_pipeline(
                     device,
                     module,
@@ -387,6 +417,7 @@ impl BackdropRenderer {
         };
         let bind_group = match &active.kind {
             ActiveKind::Images(images) => images.get(image).unwrap_or(&images[0]),
+            ActiveKind::Video(video) => &video.bind_group,
             ActiveKind::Shader { bind_group, .. } => bind_group,
         };
         pass.set_pipeline(pipeline);

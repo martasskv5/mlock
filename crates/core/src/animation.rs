@@ -9,7 +9,7 @@ const MAX_STEP: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub struct Animation {
-    /// Whether the backdrop moves by itself.
+    /// Whether the backdrop has to be drawn anew for every frame of the output.
     is_shader: bool,
     pause_after: Option<Duration>,
     /// `f64`, because adding frame times to a large `f32` stops having any effect within days.
@@ -58,11 +58,15 @@ impl Animation {
         !was_running && self.is_running(now)
     }
 
+    /// Whether a moving backdrop stands still, because nobody seems to be there.
+    pub fn is_paused(&self, now: Instant) -> bool {
+        let idle = now.saturating_duration_since(self.last_input);
+        self.pause_after.is_some_and(|limit| idle >= limit)
+    }
+
     /// Whether another frame is needed right after this one.
     pub fn is_running(&self, now: Instant) -> bool {
-        let idle = now.saturating_duration_since(self.last_input);
-        let is_paused = self.pause_after.is_some_and(|limit| idle >= limit);
-        (self.is_shader && !is_paused) || !self.dim.is_settled()
+        (self.is_shader && !self.is_paused(now)) || !self.dim.is_settled()
     }
 
     pub fn step(&mut self, now: Instant) {

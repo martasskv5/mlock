@@ -211,6 +211,13 @@ offset = [0, 42]
 idle_width = 52
 ```
 
+A video, which needs `ffmpeg`:
+
+```toml
+[background]
+video = "~/Videos/rain.mp4"
+```
+
 The blurred desktop instead of a wallpaper:
 
 ```toml

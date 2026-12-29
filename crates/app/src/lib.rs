@@ -11,6 +11,7 @@ mod preview;
 pub mod ready;
 mod saved;
 mod sessions;
+mod video;
 mod wayland;
 mod wiping_alloc;
 mod worker;

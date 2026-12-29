@@ -93,6 +93,8 @@ impl Saved {
 pub fn background_key(config: &BackgroundConfig) -> String {
     if config.desktop {
         "desktop".into()
+    } else if config.has_video() {
+        format!("video:{}", config.video.display())
     } else if config.has_image() {
         format!("image:{}", config.image.display())
     } else if config.has_shader() {

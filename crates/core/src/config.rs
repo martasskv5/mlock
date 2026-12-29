@@ -28,21 +28,24 @@ pub struct Config {
     pub greeter: GreeterConfig,
 }
 
-/// The first that is set and can be loaded is shown: `desktop`, `image`, `shader`, `colors.background`.
+/// The first that is set and can be loaded is shown: `desktop`, `video`, `image`, `shader`,
+/// `colors.background`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundConfig {
     /// What was on the screen before locking.
     pub desktop: bool,
+    /// Path of a video, played by `ffmpeg`; empty for none.
+    pub video: PathBuf,
     /// Path of a wallpaper; empty for none.
     pub image: PathBuf,
-    /// Blur radius of the desktop or wallpaper in pixels at 1080p; `0` keeps it sharp.
+    /// Blur radius of the desktop, video or wallpaper in pixels at 1080p; `0` keeps it sharp.
     pub blur: f32,
-    /// Fades the wallpaper or shader towards `colors.background`, `0.0..=1.0`.
+    /// Fades the backdrop towards `colors.background`, `0.0..=1.0`.
     pub dim: f32,
     /// A built-in shader name, or the absolute path of a `.wgsl` file; empty for none.
     pub shader: String,
-    /// Freeze the shader after this many seconds without input; `0` never does.
+    /// Freeze the shader or video after this many seconds without input; `0` never does.
     pub pause_after: u32,
 }
 
@@ -50,6 +53,7 @@ impl Default for BackgroundConfig {
     fn default() -> Self {
         Self {
             desktop: false,
+            video: PathBuf::new(),
             image: PathBuf::new(),
             blur: 0.0,
             dim: 0.3,
@@ -60,6 +64,15 @@ impl Default for BackgroundConfig {
 }
 
 impl BackgroundConfig {
+    /// Whether there is nothing but `colors.background`.
+    pub fn is_plain(&self) -> bool {
+        !(self.desktop || self.has_video() || self.has_image() || self.has_shader())
+    }
+
+    pub fn has_video(&self) -> bool {
+        !self.video.as_os_str().is_empty()
+    }
+
     pub fn has_image(&self) -> bool {
         !self.image.as_os_str().is_empty()
     }
@@ -196,6 +209,7 @@ impl Config {
         if let Some(home) = home {
             let background = &mut self.background;
             background.image = expand_home(&background.image, Some(home));
+            background.video = expand_home(&background.video, Some(home));
             if let Some(rest) = background.shader.strip_prefix("~/") {
                 background.shader = home.join(rest).to_string_lossy().into_owned();
             }
@@ -239,6 +253,9 @@ impl Config {
         // The greeter and the lockscreen run in different directories.
         if background.has_image() && !background.image.is_absolute() {
             return invalid("background.image must be an absolute path".into());
+        }
+        if background.has_video() && !background.video.is_absolute() {
+            return invalid("background.video must be an absolute path".into());
         }
         let service = &self.lock.pam_service;
         if service.is_empty() || service.contains(['/', '\0']) {
@@ -328,7 +345,7 @@ fn expand_home(path: &Path, home: Option<&Path>) -> PathBuf {
 
 fn merge_layer(merged: &mut toml::Table, over: toml::Table) {
     // They are one choice: a shader must not lose to the wallpaper of an earlier file.
-    const KINDS: [&str; 3] = ["desktop", "image", "shader"];
+    const KINDS: [&str; 4] = ["desktop", "video", "image", "shader"];
     let sets = |key: &&str| over.get("background").and_then(|b| b.get(*key)).is_some();
     if KINDS.iter().any(sets)
         && let Some(toml::Value::Table(background)) = merged.get_mut("background")
@@ -584,14 +601,19 @@ mod tests {
         let desktop = ("system", "[background]\ndesktop = true");
         let background = load(&[desktop, shader], &["system", "user"]).0.background;
         assert!(!background.desktop);
+        let video = ("user", "[background]\nvideo = \"/a.mp4\"");
+        let background = load(&[system, video], &["system", "user"]).0.background;
+        assert!(background.has_video() && !background.has_image());
+        assert!(!background.is_plain());
     }
 
     #[test]
     fn expands_the_home_directory() {
-        let text = "[background]\nimage = \"~/a.png\"\nshader = \"~/b.wgsl\"\n\
+        let text = "[background]\nimage = \"~/a.png\"\nvideo = \"~/a.mp4\"\nshader = \"~/b.wgsl\"\n\
                     [widgets.images.a]\npath = \"~/c.png\"";
         let config = Config::parse(text, Some(Path::new("/home/ann"))).unwrap();
         assert_eq!(config.background.image, Path::new("/home/ann/a.png"));
+        assert_eq!(config.background.video, Path::new("/home/ann/a.mp4"));
         assert_eq!(config.background.shader, "/home/ann/b.wgsl");
         assert_eq!(
             config.widgets.images["a"].path,

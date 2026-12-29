@@ -83,15 +83,16 @@ from where the link is, not from its target.
 | Option | Default | |
 | --- | --- | --- |
 | `desktop` | `false` | `true` shows what was on the screen before locking |
+| `video` | `""` | A video or GIF; an absolute path, or one starting with `~/`. See [below](#video) |
 | `image` | `""` | PNG, JPEG or WebP; an absolute path, or one starting with `~/` |
 | `shader` | `""` | `"aurora"`, `"waves"`, `"starfield"`, or the path of a `.wgsl` file |
-| `blur` | `0.0` | Blur of the desktop or image in pixels, 0 to 200 |
-| `dim` | `0.3` | Fades the desktop, image or shader towards `colors.background`, 0 to 1 |
-| `pause_after` | `60` | Seconds without input after which a shader freezes; 0 for never |
+| `blur` | `0.0` | Blur of the desktop, video or image in pixels, 0 to 200 |
+| `dim` | `0.3` | Fades the desktop, video, image or shader towards `colors.background`, 0 to 1 |
+| `pause_after` | `60` | Seconds without input after which a shader or video freezes; 0 for never |
 
-The first of these that is set and can be loaded is shown: the desktop, the image, the shader, the plain
-`colors.background`. A file that sets one of `desktop`, `image` and `shader` replaces all three of the
-files it wins over.
+The first of these that is set and can be loaded is shown: the desktop, the video, the image, the shader,
+the plain `colors.background`. A file that sets one of `desktop`, `video`, `image` and `shader` replaces all
+four of the files it wins over.
 
 With `desktop`, everyone in front of the locked screen sees your windows. A `blur` of 40 or more makes
 text unreadable:
@@ -107,6 +108,24 @@ pictures stay in memory and are never saved.
 
 A background picked in the settings popover is remembered until you pick another one or change the
 configured one.
+
+### Video
+
+```toml
+[background]
+video = "~/Videos/rain.mp4"
+image = "~/Pictures/rain.jpg"
+```
+
+The video repeats without sound, on all monitors at once. The image is only for the case that the video
+cannot be shown.
+
+It needs `ffmpeg`, which runs next to mlock for as long as the screen is locked. The video stops after
+`pause_after` seconds without input and while the monitors are off, and then takes no more power. Until
+then it costs more than an image or a built-in shader. Pictures are scaled down to 1920x1080 and 60 per
+second at most, so a larger video looks no better and only takes more work.
+
+For the greeter, the file has to be readable by everyone, for example in `/etc/mlock`.
 
 ### Your own shader
 

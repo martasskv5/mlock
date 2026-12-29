@@ -9,7 +9,10 @@ use mlock_render::{Backdrop, shaders, wallpaper};
 
 use smithay_client_toolkit::reexports::calloop::channel;
 
-use crate::capture::Capture;
+use crate::{
+    capture::Capture,
+    video::{self, Playback},
+};
 
 /// Keeps a wrong path from exhausting memory, which would kill the lockscreen.
 const MAX_SHADER_BYTES: u64 = 256 * 1024;
@@ -18,14 +21,17 @@ pub struct Loaded {
     pub backdrop: Backdrop,
     /// The output that each of several images belongs to.
     pub outputs: Vec<String>,
+    /// Brings the further frames of a video.
+    pub video: Option<Playback>,
     /// What to tell the user if something better was configured but is unusable.
     pub problem: Option<&'static str>,
 }
 
 /// Answers each configuration with its backdrop. Skips outdated configurations. `desktop` is what the
-/// outputs showed before.
+/// outputs showed before. The frames of a video go to `frames`.
 pub fn spawn(
     desktop: Vec<Capture>,
+    frames: channel::Sender<video::Frame>,
 ) -> Result<(mpsc::Sender<BackgroundConfig>, channel::Channel<Loaded>)> {
     let (requests, requests_rx) = mpsc::channel::<BackgroundConfig>();
     let (sender, receiver) = channel::channel();
@@ -34,7 +40,7 @@ pub fn spawn(
         .spawn(move || {
             while let Ok(config) = requests_rx.recv() {
                 let config = requests_rx.try_iter().last().unwrap_or(config);
-                if sender.send(load(&config, &desktop)).is_err() {
+                if sender.send(load(&config, &desktop, &frames)).is_err() {
                     break;
                 }
             }
@@ -42,8 +48,12 @@ pub fn spawn(
     Ok((requests, receiver))
 }
 
-/// Takes the first that works: the desktop, the wallpaper, the shader, the plain background.
-fn load(config: &BackgroundConfig, desktop: &[Capture]) -> Loaded {
+/// Takes the first that works: the desktop, the video, the wallpaper, the shader, the plain background.
+fn load(
+    config: &BackgroundConfig,
+    desktop: &[Capture],
+    frames: &channel::Sender<video::Frame>,
+) -> Loaded {
     let mut problem = None;
     if config.desktop {
         let (outputs, pictures): (Vec<_>, Vec<_>) = desktop
@@ -57,10 +67,33 @@ fn load(config: &BackgroundConfig, desktop: &[Capture]) -> Loaded {
             return Loaded {
                 backdrop: Backdrop::Images(pictures),
                 outputs,
+                video: None,
                 problem,
             };
         }
         problem = Some("The desktop cannot be shown");
+    }
+    if config.has_video() {
+        match video::play(&config.video, config.blur, frames.clone()) {
+            Ok((first, playback)) => {
+                return Loaded {
+                    backdrop: Backdrop::Video(first),
+                    outputs: Vec::new(),
+                    video: Some(playback),
+                    problem,
+                };
+            }
+            Err(error) => {
+                log::error!("{}: {error:#}", config.video.display());
+                let is_missing = error.downcast_ref() == Some(&video::NO_FFMPEG);
+                let message = if is_missing {
+                    video::NO_FFMPEG
+                } else {
+                    "The video cannot be shown"
+                };
+                problem = problem.or(Some(message));
+            }
+        }
     }
     if config.has_image() {
         match wallpaper::load(&config.image, config.blur) {
@@ -68,6 +101,7 @@ fn load(config: &BackgroundConfig, desktop: &[Capture]) -> Loaded {
                 return Loaded {
                     backdrop: Backdrop::Images(vec![wallpaper]),
                     outputs: Vec::new(),
+                    video: None,
                     problem,
                 };
             }
@@ -83,6 +117,7 @@ fn load(config: &BackgroundConfig, desktop: &[Capture]) -> Loaded {
                 return Loaded {
                     backdrop: Backdrop::Shader(source),
                     outputs: Vec::new(),
+                    video: None,
                     problem,
                 };
             }
@@ -95,6 +130,7 @@ fn load(config: &BackgroundConfig, desktop: &[Capture]) -> Loaded {
     Loaded {
         backdrop: Backdrop::None,
         outputs: Vec::new(),
+        video: None,
         problem,
     }
 }
@@ -138,6 +174,7 @@ mod tests {
 
     #[test]
     fn falls_back_in_order_and_says_so() {
+        let load = |config: &_, desktop: &[_]| super::load(config, desktop, &channel::channel().0);
         let mut config = BackgroundConfig {
             desktop: true,
             ..BackgroundConfig::default()
@@ -166,6 +203,11 @@ mod tests {
         config.image = "/nonexistent.png".into();
         let loaded = load(&config, &[]);
         assert!(matches!(loaded.backdrop, Backdrop::Shader(_)) && loaded.problem.is_some());
+
+        config.video = "/nonexistent.mp4".into();
+        let loaded = load(&config, &[]);
+        assert!(matches!(loaded.backdrop, Backdrop::Shader(_)));
+        assert_eq!(loaded.problem, Some("The video cannot be shown"));
 
         config.shader = "nope".into();
         let loaded = load(&config, &[]);

@@ -16,7 +16,7 @@ use mlock_core::{
     menu::{Choice, Menu, Target},
     music::{Button, COVER, COVER_SIZE},
 };
-use mlock_render::{Backdrop, FrameOutcome, OutputSurface, Renderer, rwh};
+use mlock_render::{Backdrop, FrameOutcome, OutputSurface, Renderer, VideoFrame, rwh};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
@@ -72,6 +72,7 @@ use crate::{
     ready::Ready,
     saved::{Override, Saved, background_key},
     sessions::{self, Launch},
+    video::Playback,
     worker::{self, Reply, Request, Requests},
 };
 
@@ -99,7 +100,8 @@ pub fn run(
     } else {
         Vec::new()
     };
-    let (backdrop_requests, backdrops) = backdrop::spawn(desktop)?;
+    let (video_frames, video_frames_rx) = channel::channel();
+    let (backdrop_requests, backdrops) = backdrop::spawn(desktop, video_frames)?;
     let (notices, notices_rx) = channel::channel();
     let (outputs, outputs_rx) = channel::channel();
     labels::spawn(&config.widgets.labels, &outputs)?;
@@ -136,7 +138,7 @@ pub fn run(
         preset = index;
     }
     let background = &presets[preset].config;
-    if background.desktop || background.has_image() || background.has_shader() {
+    if !background.is_plain() {
         backdrop_requests.send(background.clone())?;
     }
     let mut menu = Menu::new(controls::sections(
@@ -155,6 +157,8 @@ pub fn run(
         ready,
         covers,
         backdrop_outputs: Vec::new(),
+        video: None,
+        next_frame: None,
         exit: None,
         mode,
         live: LiveTexts::now(&config.widgets, &BTreeMap::new()),
@@ -208,6 +212,18 @@ pub fn run(
         .insert_source(backdrops, |event, _, app| {
             if let channel::Event::Msg(loaded) = event {
                 app.on_backdrop(loaded);
+            }
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
+        .insert_source(video_frames_rx, |event, _, app| {
+            if let channel::Event::Msg((id, frame)) = event
+                && app.video.as_ref().is_some_and(|video| video.id == id)
+            {
+                app.next_frame = Some(frame);
+                if app.take_video_frame() {
+                    app.flush_redraws();
+                }
             }
         })
         .map_err(|e| anyhow!("{e}"))?;
@@ -342,6 +358,9 @@ struct App {
     covers: std::sync::mpsc::Sender<String>,
     /// Which output each image of the backdrop belongs to, if there are several.
     backdrop_outputs: Vec<String>,
+    video: Option<Playback>,
+    /// Of `video`, not shown yet. It plays on once this is taken.
+    next_frame: Option<VideoFrame>,
     exit: Option<Result<()>>,
 
     mode: Mode,
@@ -614,6 +633,8 @@ impl App {
             self.state.notify(problem);
         }
         self.backdrop_outputs = loaded.outputs;
+        self.video = loaded.video;
+        self.next_frame = None;
         let mut is_shader = matches!(loaded.backdrop, Backdrop::Shader(_));
         // There is nothing to fade in without a backdrop.
         let mut dim = match loaded.backdrop {
@@ -625,9 +646,29 @@ impl App {
             log::error!("{error}; using the plain background");
             self.state.notify("The background cannot be shown");
             (is_shader, dim) = (false, 1.0);
+            self.video = None;
         }
         self.animation.reveal(is_shader, dim, Instant::now());
         self.redraw_all();
+    }
+
+    /// Hands the next frame of the video to the renderer, unless nobody would see it: after a while
+    /// without input, or while the monitors are off. Returns whether the views are outdated now.
+    fn take_video_frame(&mut self) -> bool {
+        let is_visible = |view: &View| view.size.is_some() && !view.frame_pending;
+        if self.animation.is_paused(Instant::now()) || !self.views.iter().any(is_visible) {
+            return false;
+        }
+        let (Some(video), Some(frame)) = (&self.video, self.next_frame.take()) else {
+            return false;
+        };
+        self.renderer.update_video(&frame);
+        // Fails if the video has stopped, and then this frame stays.
+        drop(video.buffers.send(frame.planes));
+        for view in &mut self.views {
+            view.needs_redraw = true;
+        }
+        true
     }
 
     fn on_image(&mut self, image: LoadedImage) {
@@ -750,6 +791,7 @@ impl App {
 
     fn on_key(&mut self, mut event: KeyEvent) {
         self.animation.on_input(Instant::now());
+        self.take_video_frame();
         self.advance_animations();
         self.hide_cursors();
         let mut text = event.utf8.take();
@@ -1123,6 +1165,7 @@ impl CompositorHandler for App {
         };
         self.views[index].frame_pending = false;
         self.views[index].callback_requested = false;
+        let has_new_frame = self.take_video_frame();
         // Checked before stepping, so the settled end of an animation is drawn too.
         let entrance = self.config.widgets.entrance_end() as f32 / 1000.0;
         let animating = self.state.is_animating()
@@ -1141,6 +1184,9 @@ impl CompositorHandler for App {
         }
         if animating || self.views[index].needs_redraw {
             self.draw(qh, index);
+        }
+        if has_new_frame {
+            self.flush_redraws();
         }
     }
 
@@ -1369,6 +1415,9 @@ impl PointerHandler for App {
     ) {
         if self.animation.on_input(Instant::now()) {
             self.redraw_all();
+        }
+        if self.take_video_frame() {
+            self.flush_redraws();
         }
         for event in events {
             // Out of the way until the pointer moves.

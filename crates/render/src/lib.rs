@@ -10,6 +10,7 @@ mod rects;
 pub mod shaders;
 mod text;
 mod variable;
+mod video;
 pub mod wallpaper;
 
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ use mlock_core::{GlassText, RectShape, Scene, TextRun, axes::Axes};
 use overlay::{OverlayCache, OverlayRenderer, PanelInstance};
 use rects::{RECT_ATTRIBUTES, RectInstance};
 use text::{CachedText, TextKey};
+pub use video::VideoFrame;
 pub use wgpu::rwh;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle};
 
@@ -133,6 +135,8 @@ pub enum Backdrop {
     None,
     /// One for all outputs, or one for each; see `BackdropInputs::image`.
     Images(Vec<wallpaper::Picture>),
+    /// The first frame; `Renderer::update_video` brings the others.
+    Video(VideoFrame),
     /// WGSL source following the interface described in `shaders`.
     Shader(String),
 }
@@ -408,6 +412,11 @@ impl Renderer {
     /// `Scene::background`.
     pub fn set_backdrop(&mut self, backdrop: Backdrop) -> Result<(), RenderError> {
         self.backdrop.set(&self.device, &self.queue, backdrop)
+    }
+
+    /// Shows the next frame of the video from the next draw on. Does nothing for other backdrops.
+    pub fn update_video(&self, frame: &VideoFrame) {
+        self.backdrop.update_video(&self.queue, frame);
     }
 
     /// Sets or removes the picture that image shapes with this name show.
@@ -1707,6 +1716,61 @@ mod tests {
         assert_eq!(pixel(&image, 1920, 1919, 0), [0, 255, 0, 255]);
         assert_eq!(pixel(&image, 1920, 0, 1079), [0, 0, 255, 255]);
         assert_eq!(pixel(&image, 1920, 1919, 1079), [255, 255, 0, 255]);
+    }
+
+    /// Left and right half have the given Y, Cb and Cr.
+    fn video_frame(width: u32, height: u32, left: [u8; 3], right: [u8; 3]) -> VideoFrame {
+        let mut planes = Vec::new();
+        for (channel, width, height) in [
+            (0, width, height),
+            (1, width.div_ceil(2), height.div_ceil(2)),
+            (2, width.div_ceil(2), height.div_ceil(2)),
+        ] {
+            for x in (0..height).flat_map(|_| 0..width) {
+                let colour = if x < width / 2 { left } else { right };
+                planes.push(colour[channel]);
+            }
+        }
+        VideoFrame {
+            planes,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn video_shows_the_right_colours_and_its_latest_frame() {
+        const ORANGE: [u8; 3] = [92, 101, 185];
+        const WHITE: [u8; 3] = [235, 128, 128];
+        let mut renderer = BackdropGuard::new();
+        let scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
+        // Wider than the output, so cropped on both sides.
+        renderer
+            .set_backdrop(Backdrop::Video(video_frame(401, 101, ORANGE, WHITE)))
+            .expect("valid frame");
+        let image = renderer.render_to_image(&scene, 192, 108).expect("render");
+        for (actual, expected) in pixel(&image, 192, 10, 50)
+            .into_iter()
+            .zip([192, 64, 32, 255])
+        {
+            assert!(actual.abs_diff(expected) <= 5, "{actual} {expected}");
+        }
+        assert_eq!(pixel(&image, 192, 180, 50), [255; 4]);
+
+        renderer.update_video(&video_frame(401, 101, WHITE, WHITE));
+        // Ignored: of another size, and incomplete.
+        renderer.update_video(&video_frame(20, 10, ORANGE, ORANGE));
+        let mut broken = video_frame(401, 101, ORANGE, ORANGE);
+        broken.planes.pop();
+        renderer.update_video(&broken);
+        let image = renderer.render_to_image(&scene, 192, 108).expect("render");
+        assert_eq!(pixel(&image, 192, 10, 50), [255; 4]);
+
+        assert!(renderer.set_backdrop(Backdrop::Video(broken)).is_err());
+        // Without a video there is nothing to update.
+        renderer.update_video(&video_frame(401, 101, WHITE, WHITE));
+        let image = renderer.render_to_image(&scene, 192, 108).expect("render");
+        assert_eq!(pixel(&image, 192, 10, 50), [0, 0, 0, 255]);
     }
 
     #[test]
