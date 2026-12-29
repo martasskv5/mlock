@@ -1,0 +1,34 @@
+pkgbase = mlock-bin
+	pkgdesc = Lockscreen for Wayland and greeter for greetd, drawn by the GPU (released binary)
+	pkgver = 0.2.1
+	pkgrel = 1
+	url = https://github.com/martasskv5/mlock
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = glibc
+	depends = libgcc
+	depends = libxkbcommon
+	depends = pam
+	depends = vulkan-driver
+	depends = vulkan-icd-loader
+	depends = wayland
+	optdepends = ffmpeg: video backgrounds
+	optdepends = greetd: use it as the login screen
+	optdepends = cage: runs the login screen
+	optdepends = playerctl: music widget
+	optdepends = swayidle: lock after a while and before sleep
+	provides = mlock=0.2.1
+	conflicts = mlock
+	options = !strip
+	options = !debug
+	backup = etc/mlock/config.toml
+	backup = etc/mlock/theme.toml
+	backup = etc/mlock/themes/default.toml
+	backup = etc/mlock/themes/glass.toml
+	backup = etc/mlock/themes/latch.toml
+	backup = etc/mlock/themes/pixie.toml
+	backup = etc/pam.d/mlock
+	source = mlock-bin-0.2.1.tar.gz::https://github.com/martasskv5/mlock/releases/download/v0.2.1/mlock-x86_64-linux.tar.gz
+	sha256sums = c2c90a356230cd34d78256893841e90f8cca2288084ad5c9ac048ed40039d1ae
+
+pkgname = mlock-bin

@@ -1,0 +1,51 @@
+pkgname=mlock
+pkgver=0.2.1
+pkgrel=1
+pkgdesc='Lockscreen for Wayland and greeter for greetd, drawn by the GPU'
+arch=(x86_64)
+url=https://github.com/martasskv5/mlock
+license=(GPL-3.0-or-later)
+depends=(glibc libgcc libxkbcommon pam vulkan-driver vulkan-icd-loader wayland)
+makedepends=(cargo)
+optdepends=('ffmpeg: video backgrounds'
+            'greetd: use it as the login screen'
+            'cage: runs the login screen'
+            'playerctl: music widget'
+            'swayidle: lock after a while and before sleep')
+backup=(etc/mlock/config.toml
+        etc/mlock/theme.toml
+        etc/mlock/themes/default.toml
+        etc/mlock/themes/glass.toml
+        etc/mlock/themes/latch.toml
+        etc/mlock/themes/pixie.toml
+        etc/pam.d/mlock)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('edad3fa3673527624f8383b611610ed29442ae38f2d8c61ae4e9aa6e6f48b067')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+    # The other tests need a GPU.
+    cargo test --frozen --release -p mlock-core -p mlock-auth
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/mlock
+    install -Dm644 -t "$pkgdir/etc/mlock" dist/config.toml dist/theme.toml
+    install -Dm644 -t "$pkgdir/etc/mlock/themes" dist/themes/*.toml
+    install -Dm644 -t "$pkgdir/etc/pam.d" dist/pam.d/mlock
+    install -Dm644 -t "$pkgdir/usr/lib/tmpfiles.d" dist/tmpfiles.d/mlock.conf
+}
