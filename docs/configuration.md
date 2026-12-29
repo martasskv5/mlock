@@ -269,7 +269,7 @@ Defaults of the others: `anchor = "input"`, `offset = [0, 60]`, `size = 18`, `we
 | `scale` | `1.0` | 0.1 to 10 |
 | `opacity` | `1.0` | 0 to 1 |
 | `width` | `340` | 100 to 2000 |
-| `idle_width` | `0` | If set, the field shrinks to this width and shows a lock while it waits for a password; up to 2000 |
+| `idle_width` | `0` | If set, the field is this narrow and shows a lock while it waits for a password. It then grows with what you type, up to `width`; up to 2000 |
 | `height` | `56` | 24 to 400 |
 | `radius` | `28` | Of the corners, 0 to 200; half the height makes a pill |
 | `fill` | `"field"` | |

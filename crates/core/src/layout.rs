@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 
 use crate::{
     GlassText, Icon, IconKind,
-    auth::{MessageKind, PromptKind},
+    auth::MessageKind,
     clock,
     colors::ColorRef,
     config::Config,
     menu::Menu,
     motion::{Enter, Motion},
     scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
-    state::{Phase, UiState},
+    state::UiState,
     widgets::{Anchor, Label, TextStyle, TypingIndicator, Widgets},
 };
 
@@ -264,14 +264,19 @@ pub fn build_scene(
         scale: field_spot.scale * field_motion.scale,
         ..field_spot
     };
-    // From a small pill with a lock to the whole field.
-    let expansion = if input.idle_width > 0.0 {
-        state.field_presence()
+    // From a small pill with a lock to as wide as what it shows needs.
+    let (expansion, text_presence, width) = if input.idle_width > 0.0 {
+        let length = state.shown_length();
+        let dots = input.idle_width + (length - 1.0).max(0.0) * input.dot_spacing;
+        let text = length * input.size * CHAR_WIDTH + input.height;
+        let text_presence = state.text_presence();
+        let width = dots + (text.max(input.idle_width) - dots) * text_presence;
+        let width = width.min(input.width.max(input.idle_width));
+        (state.field_presence(), text_presence, width)
     } else {
-        1.0
+        (1.0, 1.0, input.width)
     };
-    let field_width =
-        (input.idle_width + (input.width - input.idle_width) * expansion) * field_unit;
+    let field_width = width * field_unit;
     if expansion < 1.0 {
         let color = input.placeholder_color.resolve(colors);
         icons.push(Icon {
@@ -365,8 +370,8 @@ pub fn build_scene(
         _ => {
             let color = input.placeholder_color;
             let style = field_style(color);
-            let color = color.resolve(colors).fade(expansion);
-            text(placeholder(state), &style, field, color);
+            let color = color.resolve(colors).fade(text_presence);
+            text(state.placeholder(), &style, field, color);
         }
     }
 
@@ -446,23 +451,10 @@ fn shadow_runs(
     })
 }
 
-fn placeholder(state: &UiState) -> String {
-    match state.phase() {
-        Phase::Username => "Username".into(),
-        Phase::Prompt { kind, label } => match label.trim_end_matches([':', ' ']) {
-            "" if *kind == PromptKind::Secret => "Password".into(),
-            label => label.to_owned(),
-        },
-        Phase::Connecting => "Password".into(),
-        Phase::Verifying => "Verifying…".into(),
-        Phase::Retry => "Press Enter to try again".into(),
-        Phase::Finished => "Welcome".into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::PromptKind;
     use crate::{AuthStep, Key, SessionCapabilities};
 
     fn clock() -> LiveTexts {
@@ -719,7 +711,29 @@ mod tests {
         state.on_key(Key::Text('a'));
         (0..200).for_each(|_| state.step(0.01));
         let open = scene_with(&state, config, 1920, 1080);
-        assert_eq!(open.rects[0].width, 300.0);
+        assert_eq!(open.rects[0].width, 50.0);
         assert!(open.icons.iter().all(|i| i.kind != IconKind::Lock));
+    }
+
+    #[test]
+    fn a_pill_grows_with_what_it_shows() {
+        let config = "[widgets.input]\nidle_width = 50\nwidth = 300\ndot_spacing = 20";
+        let mut state = state_with_input(PromptKind::Secret, "");
+        let width = |state: &UiState| scene_with(state, config, 1920, 1080).rects[0].width;
+        let settle = |state: &mut UiState| (0..200).for_each(|_| state.step(0.01));
+        for expected in [50.0, 70.0, 90.0] {
+            state.on_key(Key::Text('a'));
+            settle(&mut state);
+            assert_eq!(width(&state), expected);
+        }
+        state.on_key(Key::Text('a'));
+        state.step(0.02);
+        assert!((90.1..109.9).contains(&width(&state)), "it glides");
+        (0..50).for_each(|_| drop(state.on_key(Key::Text('a'))));
+        settle(&mut state);
+        assert_eq!(width(&state), 300.0);
+        state.on_key(Key::Enter);
+        settle(&mut state);
+        assert!((100.0..300.0).contains(&width(&state)), "it fits the text");
     }
 }

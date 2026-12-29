@@ -154,7 +154,8 @@ offset = [0, 130]
 scale = 1.0
 opacity = 1.0
 width = 340
-# While waiting for a password, with a lock instead of the placeholder; 0 for the full width
+# While waiting for a password, with a lock instead of the placeholder. The field then grows with what
+# you type, up to `width`; 0 for always the full width
 idle_width = 0
 height = 56
 # Half the height makes a pill

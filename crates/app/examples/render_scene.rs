@@ -142,6 +142,7 @@ fn main() -> Result<()> {
             let rgba = renderer.render_to_image(&scene, 1920, 1080)?;
             write_ppm(&dir.join(format!("{name}.ppm")), &rgba, 1920, 1080)
         };
+        (0..100).for_each(|_| lock.step(0.01));
         save("image", &lock)?;
         // The widgets enter, wait for a password, and leave.
         let (mut state, _) = UiState::new(SessionCapabilities::LOCK, Some("alice".into()));

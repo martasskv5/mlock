@@ -75,6 +75,10 @@ pub struct UiState {
     entrance: Spring,
     /// Follows `needs_field`.
     field_presence: Spring,
+    /// Follows `shown_length`.
+    shown_length: Spring,
+    /// Follows `shows_text`.
+    text_presence: Spring,
     /// Whether the last attempt failed and nothing was typed since.
     failed: bool,
     /// Seconds of drawing so far.
@@ -104,14 +108,18 @@ impl UiState {
             typing_energy: Spring::new(0.0, 120.0, 1.0),
             entrance: Spring::new(1.0, 600.0, 0.5),
             field_presence: Spring::new(0.0, 400.0, 1.0),
+            shown_length: Spring::new(0.0, 900.0, 1.0),
+            text_presence: Spring::new(0.0, 900.0, 1.0),
             failed: false,
             age: 0.0,
             leaving: None,
             next_user: None,
         };
         let action = state.begin();
-        state.field_presence.target = f32::from(state.needs_field());
-        state.field_presence.value = state.field_presence.target;
+        state.retarget_field();
+        for spring in state.field_springs() {
+            spring.value = spring.target;
+        }
         (state, action)
     }
 
@@ -176,6 +184,60 @@ impl UiState {
     /// password.
     pub fn field_presence(&self) -> f32 {
         self.field_presence.value.clamp(0.0, 1.0)
+    }
+
+    /// What the empty field says.
+    pub(crate) fn placeholder(&self) -> String {
+        match self.phase() {
+            Phase::Username => "Username".into(),
+            Phase::Prompt { kind, label } => match label.trim_end_matches([':', ' ']) {
+                "" if *kind == PromptKind::Secret => "Password".into(),
+                label => label.to_owned(),
+            },
+            Phase::Connecting => "Password".into(),
+            Phase::Verifying => "Verifying…".into(),
+            Phase::Retry => "Press Enter to try again".into(),
+            Phase::Finished => "Welcome".into(),
+        }
+    }
+
+    /// How many characters or dots the field shows, gliding from one to the next.
+    pub fn shown_length(&self) -> f32 {
+        self.shown_length.value.max(0.0)
+    }
+
+    /// `1.0` while the field shows text, `0.0` while it shows dots or only waits for a password.
+    pub fn text_presence(&self) -> f32 {
+        self.text_presence.value.clamp(0.0, 1.0)
+    }
+
+    /// The targets of `field_presence`, `shown_length` and `text_presence`.
+    fn field_targets(&self) -> [f32; 3] {
+        let needs_field = self.needs_field();
+        let typed = self.input_len();
+        let is_text = needs_field && (typed == 0 || self.visible_input().is_some());
+        let length = if is_text {
+            // Does not shrink when typing replaces the placeholder.
+            typed.max(self.placeholder().chars().count())
+        } else {
+            typed
+        };
+        [f32::from(needs_field), length as f32, f32::from(is_text)]
+    }
+
+    fn field_springs(&mut self) -> [&mut Spring; 3] {
+        [
+            &mut self.field_presence,
+            &mut self.shown_length,
+            &mut self.text_presence,
+        ]
+    }
+
+    fn retarget_field(&mut self) {
+        let targets = self.field_targets();
+        for (spring, target) in self.field_springs().into_iter().zip(targets) {
+            spring.target = target;
+        }
     }
 
     fn needs_field(&self) -> bool {
@@ -250,17 +312,25 @@ impl UiState {
         self.shake.step(dt);
         self.typing_energy.step(dt);
         self.entrance.step(dt);
-        self.field_presence.target = f32::from(self.needs_field());
-        self.field_presence.step(dt);
+        self.retarget_field();
+        for spring in self.field_springs() {
+            spring.step(dt);
+        }
     }
 
     pub fn is_animating(&self) -> bool {
         !self.shake.is_settled()
             || !self.typing_energy.is_settled()
             || !self.entrance.is_settled()
-            || !self.field_presence.is_settled()
             || self.leaving.is_some()
-            || self.field_presence.target != f32::from(self.needs_field())
+            || [
+                &self.field_presence,
+                &self.shown_length,
+                &self.text_presence,
+            ]
+            .into_iter()
+            .zip(self.field_targets())
+            .any(|(spring, target)| !spring.is_settled() || spring.target != target)
     }
 
     pub fn on_key(&mut self, key: Key) -> Option<Action> {
