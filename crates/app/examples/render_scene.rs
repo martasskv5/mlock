@@ -10,8 +10,9 @@ use anyhow::{Context, Result};
 use mlock_core::{
     AuthStep, BackdropInputs, Config, Key, PromptKind, SessionCapabilities, UiState,
     clock::format_now,
+    config::Corner,
     layout::{ClockText, build_scene},
-    menu::Menu,
+    menu::{Choice, Item, Menu, Section},
 };
 use mlock_render::{Backdrop, Renderer, shaders, wallpaper};
 
@@ -90,6 +91,29 @@ fn main() -> Result<()> {
             )?;
         }
     }
+    // The settings popover, over the starfield and half open over it, in two corners.
+    let mut settled = popover();
+    let mut opening = popover();
+    settled.move_focus(true);
+    for _ in 0..200 {
+        settled.step(0.01);
+    }
+    opening.step(0.05);
+    let mut top_left = config.clone();
+    top_left.settings.position = Corner::TopLeft;
+    for (name, menu, config) in [
+        ("popover", &settled, &config),
+        ("popover-opening", &opening, &config),
+        ("popover-top-left", &settled, &top_left),
+    ] {
+        let scene = build_scene(&greeter, (menu, true), config, &clock, animated, 1920, 1080);
+        write_ppm(
+            &dir.join(format!("{name}.ppm")),
+            &renderer.render_to_image(&scene, 1920, 1080)?,
+            1920,
+            1080,
+        )?;
+    }
     // An optional image, blurred, as the second argument.
     if let Some(path) = std::env::args().nth(2) {
         let start = std::time::Instant::now();
@@ -113,6 +137,31 @@ fn main() -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// An opened popover with one long and one short section.
+fn popover() -> Menu {
+    let section = |title: &str, labels: &[&str]| Section {
+        title: title.into(),
+        items: labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| Item {
+                label: (*label).into(),
+                choice: Choice::Session(i),
+            })
+            .collect(),
+        selected: Some(1),
+    };
+    let users = [
+        "alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi",
+    ];
+    let mut menu = Menu::new(vec![
+        section("User", &users),
+        section("Session", &["Hyprland", "Niri", "Weston"]),
+    ]);
+    menu.toggle();
+    menu
 }
 
 fn write_ppm(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<()> {

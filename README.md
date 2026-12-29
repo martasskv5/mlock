@@ -14,8 +14,8 @@ The preview locks nothing and never talks to PAM or greetd. Its password is `mlo
 shows the error state. Style it with `--config PATH`.
 
 `scripts/nested-test.sh lock` checks real locking and unlocking, and `scripts/nested-test.sh greeter`
-a login through a mock greetd. Both run inside a nested Hyprland window (append `niri` to use niri)
-that has no access to your session.
+a login through a mock greetd. Both run inside a nested Hyprland window (append `niri` to use an
+invisible niri, which needs `weston`) that has no access to your session.
 
 ## Install
 
@@ -76,7 +76,8 @@ user = "greeter"
 ```
 
 `-m last` keeps the greeter on one monitor; by default cage stretches its window over all of them.
-The session started after login is `greeter.command` in `/etc/mlock/config.toml`.
+The session started after login is `greeter.command` in `/etc/mlock/config.toml`, unless you pick
+another one in the settings popover.
 
 Test greetd while SDDM stays the default:
 
@@ -97,6 +98,27 @@ To go back, from any TTY or SSH:
 ```sh
 sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && sudo reboot
 ```
+
+## Theme and layout
+
+[dist/config.toml](dist/config.toml) lists every option with its default. `[theme]` sets the colours,
+the font, the clock and date formats and how the password dots react to typing. `[layout]` sets
+sizes, positions and spacing, `[settings]` the corner and margin of the gear. The lockscreen and the
+greeter read the same file.
+
+## Settings popover
+
+Click the gear or press `Ctrl+,`. Arrow keys or `Tab` move, `Enter` activates, `Escape` closes.
+Typing still goes to the password field while it is open.
+
+- The greeter offers the users with a UID from 1000 to 60000 and the installed sessions of
+  `/usr/share/wayland-sessions` and `/usr/share/xsessions`. X11 sessions show only if `startx`
+  (`greeter.x11_wrapper`) is installed.
+- The lockscreen offers the backgrounds, the keyboard layouts and the `lock.power_actions`. A
+  background picked there lasts until you unlock; set a permanent one in the configuration file.
+  Layouts appear if there is more than one and the compositor is Hyprland or niri. Only `suspend`
+  is enabled by default, because these actions need no password; `reboot` and `poweroff` must be
+  pressed twice.
 
 ## Backgrounds
 
