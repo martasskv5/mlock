@@ -18,9 +18,8 @@ renderer and share one theme.
 The preview runs in a window, locks nothing, and its password is `mlock`:
 
 ```sh
-git clone https://github.com/martasskv5/mlock.git
-cd mlock
-cargo run --release -- --preview
+curl -fsSLO https://github.com/martasskv5/mlock/releases/latest/download/install.sh
+sh install.sh --preview
 ```
 
 ## Where to go

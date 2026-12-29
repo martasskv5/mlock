@@ -10,6 +10,14 @@ renderer and styled by the same files in `/etc/mlock`.
 ## Try it safely
 
 ```sh
+curl -fsSLO https://github.com/martasskv5/mlock/releases/latest/download/install.sh
+sh install.sh --preview                    # look at it in a window
+sh install.sh                              # install it
+```
+
+Or from a clone of this repository, where `./install.sh` builds it:
+
+```sh
 cargo run --release -- --preview           # the lockscreen in a window
 cargo run --release -- --preview greeter   # the greeter in a window
 ```
