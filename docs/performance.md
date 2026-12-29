@@ -1,6 +1,11 @@
 # Performance
 
-The login screen of mlock next to that of SDDM. Lower is better everywhere.
+The login screen of mlock next to that of SDDM.
+
+![Graph of the first frame, memory, video memory and CPU use of both login screens; mlock is lowest in the first two](images/performance.svg)
+
+<details>
+<summary>The numbers as a table</summary>
 
 | | First frame | Memory | Video memory | CPU while waiting |
 | --- | --- | --- | --- | --- |
@@ -9,6 +14,8 @@ The login screen of mlock next to that of SDDM. Lower is better everywhere.
 | SDDM, [Silent](https://github.com/uiriansan/SilentSDDM) with a video | 1483 ms | 356 MB | 365 MB | 8 % |
 | SDDM, Silent with a picture | 1267 ms | 207 MB | 93 MB | 0 % |
 | SDDM, maldives | 265 ms | 128 MB | 65 MB | 0.2 % |
+
+</details>
 
 Much depends on the theme of SDDM: with a simple one like maldives, which comes with it, the difference is
 small. Silent is closer to what mlock shows.
