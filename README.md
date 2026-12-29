@@ -54,4 +54,4 @@ The website is built from `docs` with [mdBook](https://rust-lang.github.io/mdBoo
 
 ## License
 
-[MIT](LICENSE). The wallpapers in the pictures of the documentation belong to their authors.
+Copyright (C) 2026 martasskv5. [GPL-3.0-or-later](LICENSE). The wallpapers in the pictures of the documentation belong to their authors.
