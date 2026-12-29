@@ -99,10 +99,8 @@ fn fs_main(fragment: VertexOutput) -> @location(0) vec4<f32> {
     let border_rgb = clamp(fragment.border.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let border_alpha = clamp(fragment.border.a, 0.0, 1.0);
 
-    let fill_factor = inner_coverage * opacity;
-    let border_factor = border_coverage * border_alpha * opacity;
-    return vec4<f32>(
-        panel_rgb * fill_factor + border_rgb * border_factor,
-        fill_factor + border_factor,
-    );
+    // The border is translucent, so the panel continues below it.
+    let border_share = border_coverage / max(outer_coverage, 0.0001) * border_alpha;
+    let alpha = outer_coverage * opacity;
+    return vec4<f32>(mix(panel_rgb, border_rgb, border_share) * alpha, alpha);
 }

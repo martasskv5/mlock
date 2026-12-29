@@ -6,6 +6,7 @@ use mlock_core::Overlay;
 
 const BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const MAX_CACHED_SIZES: usize = 4;
+const MAX_UNUSED_FRAMES: u32 = 8;
 
 /// One rounded panel instance, laid out to match `overlay.wgsl`.
 #[repr(C)]
@@ -49,12 +50,12 @@ fn color_array(color: mlock_core::Color) -> [f32; 4] {
 
 pub(crate) struct OverlayTargets {
     pub base_view: wgpu::TextureView,
-    pub quarter_a_view: wgpu::TextureView,
-    pub quarter_b_view: wgpu::TextureView,
+    quarter_a_view: wgpu::TextureView,
+    quarter_b_view: wgpu::TextureView,
     pub base_blit_bind: wgpu::BindGroup,
-    pub base_blur_bind: wgpu::BindGroup,
+    base_blur_bind: wgpu::BindGroup,
     pub quarter_a_bind: wgpu::BindGroup,
-    pub quarter_b_bind: wgpu::BindGroup,
+    quarter_b_bind: wgpu::BindGroup,
     _base: wgpu::Texture,
     _quarter_a: wgpu::Texture,
     _quarter_b: wgpu::Texture,
@@ -65,9 +66,9 @@ pub(crate) struct OverlayRenderer {
     pub blit_layout: wgpu::BindGroupLayout,
     pub panel_shader: wgpu::ShaderModule,
     pub blit_shader: wgpu::ShaderModule,
-    pub downsample_pipeline: wgpu::RenderPipeline,
-    pub horizontal_pipeline: wgpu::RenderPipeline,
-    pub vertical_pipeline: wgpu::RenderPipeline,
+    downsample_pipeline: wgpu::RenderPipeline,
+    horizontal_pipeline: wgpu::RenderPipeline,
+    vertical_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
 }
 
@@ -172,6 +173,38 @@ impl OverlayRenderer {
     }
 }
 
+impl OverlayRenderer {
+    /// Blurs `base_view` into `quarter_a_view`.
+    pub(crate) fn blur(&self, encoder: &mut wgpu::CommandEncoder, targets: &OverlayTargets) {
+        let (a, b) = (&targets.quarter_a_view, &targets.quarter_b_view);
+        for (label, pipeline, source, view) in [
+            (
+                "mlock blur downsample pass",
+                &self.downsample_pipeline,
+                &targets.base_blur_bind,
+                a,
+            ),
+            (
+                "mlock blur horizontal pass",
+                &self.horizontal_pipeline,
+                &targets.quarter_a_bind,
+                b,
+            ),
+            (
+                "mlock blur vertical pass",
+                &self.vertical_pipeline,
+                &targets.quarter_b_bind,
+                a,
+            ),
+        ] {
+            let mut pass = crate::begin_pass(encoder, label, view, wgpu::Color::TRANSPARENT);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, Some(source), &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
 fn blur_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -214,17 +247,29 @@ fn blur_pipeline(
 
 pub(crate) struct OverlayCache {
     entries: HashMap<(u32, u32, wgpu::TextureFormat), OverlayTargets>,
+    /// Consecutive frames without an overlay.
+    unused_frames: u32,
 }
 
 impl OverlayCache {
     pub(crate) fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            unused_frames: 0,
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
+    /// Frees the textures once the overlay is gone. Not right away, because outputs without the
+    /// overlay are drawn in between.
+    pub(crate) fn note_frame(&mut self, has_overlay: bool) {
+        self.unused_frames = if has_overlay {
+            0
+        } else {
+            self.unused_frames.saturating_add(1)
+        };
+        if self.unused_frames >= MAX_UNUSED_FRAMES {
+            self.entries.clear();
+        }
     }
 
     pub(crate) fn targets(

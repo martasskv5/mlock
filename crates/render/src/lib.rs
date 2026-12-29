@@ -9,6 +9,7 @@ mod text;
 pub mod wallpaper;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use glyphon::{
@@ -810,9 +811,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         self.ensure_format_resources(format);
         let scene_overlay = scene.overlay.as_ref();
-        if scene_overlay.is_none() {
-            self.overlay_cache.clear();
-        }
+        self.overlay_cache.note_frame(scene_overlay.is_some());
 
         self.rect_data.clear();
         self.rect_data
@@ -838,9 +837,6 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.rect_buffer, 0, bytemuck::cast_slice(&self.rect_data));
         }
-        let overlay_rect_count = self.rect_data.len() - base_rect_count;
-        let overlay_rect_offset =
-            (base_rect_count as u64) * std::mem::size_of::<RectInstance>() as u64;
 
         self.icon_data.clear();
         self.icon_data
@@ -866,9 +862,6 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.icon_buffer, 0, bytemuck::cast_slice(&self.icon_data));
         }
-        let overlay_icon_count = self.icon_data.len() - base_icon_count;
-        let overlay_icon_offset =
-            (base_icon_count as u64) * std::mem::size_of::<IconInstance>() as u64;
 
         if let Some(overlay) = scene_overlay {
             let panel = PanelInstance::from_overlay(overlay);
@@ -889,250 +882,80 @@ impl Renderer {
         self.backdrop
             .prepare(&self.device, &self.queue, format, width, height, scene);
 
-        let clear = clear_color(scene.background);
-        let base_rect_count_u32 = base_rect_count.min(u32::MAX as usize) as u32;
-        let base_icon_count_u32 = base_icon_count.min(u32::MAX as usize) as u32;
-
-        if scene_overlay.is_some() {
-            let targets = self.overlay_cache.targets(
-                &self.device,
-                &self.overlay_renderer,
-                format,
-                width,
-                height,
-            );
-            let Self {
-                device,
-                queue,
-                formats,
-                rect_buffer,
-                icon_buffer,
-                panel_buffer,
-                viewport_bind_group,
-                backdrop,
-                overlay_renderer,
-                ..
-            } = self;
-            let resources = formats
-                .get_mut(&format)
-                .ok_or_else(|| RenderError::Surface("format resources are missing".into()))?;
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("mlock-render overlay"),
-            });
-
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mlock base pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.base_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                backdrop.draw(&mut pass, format);
-                if base_rect_count_u32 > 0 {
+        let Self {
+            device,
+            queue,
+            formats,
+            rect_buffer,
+            icon_buffer,
+            panel_buffer,
+            viewport_bind_group,
+            backdrop,
+            overlay_renderer,
+            overlay_cache,
+            ..
+        } = self;
+        let viewport_bind_group = &*viewport_bind_group;
+        let resources = formats
+            .get_mut(&format)
+            .ok_or_else(|| RenderError::Surface("format resources are missing".into()))?;
+        // The overlay blurs what is below it, which therefore goes into a texture first.
+        let targets = scene_overlay
+            .map(|_| overlay_cache.targets(device, overlay_renderer, format, width, height));
+        let draw_shapes =
+            |pass: &mut wgpu::RenderPass, rects: Range<usize>, icons: Range<usize>| {
+                pass.set_bind_group(0, Some(viewport_bind_group), &[]);
+                if !rects.is_empty() {
                     pass.set_pipeline(&resources.rect_pipeline);
-                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
                     pass.set_vertex_buffer(0, rect_buffer.slice(..));
-                    pass.draw(0..4, 0..base_rect_count_u32);
+                    pass.draw(0..4, rects.start as u32..rects.end as u32);
                 }
-                if base_icon_count_u32 > 0 {
+                if !icons.is_empty() {
                     pass.set_pipeline(&resources.icon_pipeline);
-                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
                     pass.set_vertex_buffer(0, icon_buffer.slice(..));
-                    pass.draw(0..4, 0..base_icon_count_u32);
+                    pass.draw(0..4, icons.start as u32..icons.end as u32);
                 }
-                let text_result = resources.text_renderer.render(
-                    &resources.text_atlas,
-                    &resources.viewport,
-                    &mut pass,
-                );
-                drop(pass);
-                text_result.map_err(|error| RenderError::Text(error.to_string()))?;
-            }
-
-            let transparent = wgpu::Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
             };
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mlock blur downsample pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.quarter_a_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(transparent),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&overlay_renderer.downsample_pipeline);
-                pass.set_bind_group(0, Some(&targets.base_blur_bind), &[]);
-                pass.draw(0..3, 0..1);
-            }
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mlock blur horizontal pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.quarter_b_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(transparent),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&overlay_renderer.horizontal_pipeline);
-                pass.set_bind_group(0, Some(&targets.quarter_a_bind), &[]);
-                pass.draw(0..3, 0..1);
-            }
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mlock blur vertical pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.quarter_a_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(transparent),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&overlay_renderer.vertical_pipeline);
-                pass.set_bind_group(0, Some(&targets.quarter_b_bind), &[]);
-                pass.draw(0..3, 0..1);
-            }
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mlock overlay pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(transparent),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&resources.blit_pipeline);
-                pass.set_bind_group(0, Some(&targets.base_blit_bind), &[]);
-                pass.draw(0..3, 0..1);
-                pass.set_pipeline(&resources.panel_pipeline);
-                pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
-                pass.set_bind_group(1, Some(&targets.quarter_a_bind), &[]);
-                pass.set_vertex_buffer(0, panel_buffer.slice(..));
-                pass.draw(0..4, 0..1);
-                if overlay_rect_count > 0 {
-                    pass.set_pipeline(&resources.rect_pipeline);
-                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
-                    pass.set_vertex_buffer(0, rect_buffer.slice(overlay_rect_offset..));
-                    pass.draw(0..4, 0..overlay_rect_count.min(u32::MAX as usize) as u32);
-                }
-                if overlay_icon_count > 0 {
-                    pass.set_pipeline(&resources.icon_pipeline);
-                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
-                    pass.set_vertex_buffer(0, icon_buffer.slice(overlay_icon_offset..));
-                    pass.draw(0..4, 0..overlay_icon_count.min(u32::MAX as usize) as u32);
-                }
-                let text_result = resources.overlay_text_renderer.render(
-                    &resources.text_atlas,
-                    &resources.viewport,
-                    &mut pass,
-                );
-                drop(pass);
-                text_result.map_err(|error| RenderError::Text(error.to_string()))?;
-            }
-            queue.submit(Some(encoder.finish()));
-            resources.text_atlas.trim();
-        } else {
-            let Self {
-                device,
-                queue,
-                formats,
-                rect_buffer,
-                icon_buffer,
-                viewport_bind_group,
-                backdrop,
-                ..
-            } = self;
-            let resources = formats
-                .get_mut(&format)
-                .ok_or_else(|| RenderError::Surface("format resources are missing".into()))?;
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("mlock-render"),
-            });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("mlock-render pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                backdrop.draw(&mut pass, format);
-                if base_rect_count_u32 > 0 {
-                    pass.set_pipeline(&resources.rect_pipeline);
-                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
-                    pass.set_vertex_buffer(0, rect_buffer.slice(..));
-                    pass.draw(0..4, 0..base_rect_count_u32);
-                }
-                if base_icon_count_u32 > 0 {
-                    pass.set_pipeline(&resources.icon_pipeline);
-                    pass.set_bind_group(0, Some(&*viewport_bind_group), &[]);
-                    pass.set_vertex_buffer(0, icon_buffer.slice(..));
-                    pass.draw(0..4, 0..base_icon_count_u32);
-                }
-                let text_result = resources.text_renderer.render(
-                    &resources.text_atlas,
-                    &resources.viewport,
-                    &mut pass,
-                );
-                drop(pass);
-                text_result.map_err(|error| RenderError::Text(error.to_string()))?;
-            }
-            queue.submit(Some(encoder.finish()));
-            resources.text_atlas.trim();
+        let text_error = |error: glyphon::RenderError| RenderError::Text(error.to_string());
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mlock-render"),
+        });
+        {
+            let view = targets.map_or(target, |targets| &targets.base_view);
+            let clear = clear_color(scene.background);
+            let mut pass = begin_pass(&mut encoder, "mlock base pass", view, clear);
+            backdrop.draw(&mut pass, format);
+            draw_shapes(&mut pass, 0..base_rect_count, 0..base_icon_count);
+            resources
+                .text_renderer
+                .render(&resources.text_atlas, &resources.viewport, &mut pass)
+                .map_err(text_error)?;
         }
+        if let Some(targets) = targets {
+            overlay_renderer.blur(&mut encoder, targets);
+            let clear = wgpu::Color::TRANSPARENT;
+            let mut pass = begin_pass(&mut encoder, "mlock overlay pass", target, clear);
+            pass.set_pipeline(&resources.blit_pipeline);
+            pass.set_bind_group(0, Some(&targets.base_blit_bind), &[]);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&resources.panel_pipeline);
+            pass.set_bind_group(0, Some(viewport_bind_group), &[]);
+            pass.set_bind_group(1, Some(&targets.quarter_a_bind), &[]);
+            pass.set_vertex_buffer(0, panel_buffer.slice(..));
+            pass.draw(0..4, 0..1);
+            draw_shapes(
+                &mut pass,
+                base_rect_count..self.rect_data.len(),
+                base_icon_count..self.icon_data.len(),
+            );
+            resources
+                .overlay_text_renderer
+                .render(&resources.text_atlas, &resources.viewport, &mut pass)
+                .map_err(text_error)?;
+        }
+        queue.submit(Some(encoder.finish()));
+        resources.text_atlas.trim();
 
         self.evict_text_cache(frame);
         Ok(())
@@ -1142,6 +965,30 @@ impl Renderer {
         self.text_cache
             .retain(|_, entry| frame.saturating_sub(entry.last_used) < 8);
     }
+}
+
+fn begin_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    clear: wgpu::Color,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 fn clear_color(color: mlock_core::Color) -> wgpu::Color {
@@ -1739,8 +1586,10 @@ mod tests {
     }
 
     fn image_differs_beyond(a: &[u8], b: &[u8], tolerance: u8) -> bool {
-        a.chunks_exact(4)
-            .zip(b.chunks_exact(4))
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
             .any(|(left, right)| {
                 left.iter()
                     .zip(right)
