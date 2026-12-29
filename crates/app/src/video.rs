@@ -6,7 +6,7 @@
 use std::{
     ffi::OsString,
     io::{self, Read},
-    os::unix::process::CommandExt,
+    os::{fd::AsRawFd, unix::process::CommandExt},
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
@@ -25,6 +25,9 @@ use smithay_client_toolkit::reexports::calloop::channel;
 const BUFFERS: usize = 2;
 /// Tells a missing program from a broken video.
 pub const NO_FFMPEG: &str = "The video needs ffmpeg";
+/// A driver can hang without an error, and then the CPU has to take over. Longer than a graphics card
+/// that was asleep needs for the first picture.
+const GPU_PATIENCE: Duration = Duration::from_secs(5);
 /// Of a header line; real ones have about 80.
 const MAX_LINE: usize = 256;
 
@@ -53,14 +56,24 @@ pub fn play(
     let commands = gpu
         .into_iter()
         .chain([Decoder::Cpu])
-        .map(|decoder| ffmpeg(path, blur, properties, decoder))
+        .map(|decoder| Attempt {
+            command: ffmpeg(path, blur, properties, decoder),
+            patience: (decoder != Decoder::Cpu).then_some(GPU_PATIENCE),
+        })
         .collect();
     play_output_of(commands, frames)
 }
 
+/// One way to play the video.
+struct Attempt {
+    command: Command,
+    /// How long to wait for more output before giving up; forever if not set.
+    patience: Option<Duration>,
+}
+
 /// Runs the first command that gives pictures, and the ones after it if it stops.
 fn play_output_of(
-    commands: Vec<Command>,
+    commands: Vec<Attempt>,
     frames: channel::Sender<Frame>,
 ) -> Result<(VideoFrame, Playback)> {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -103,7 +116,7 @@ fn play_output_of(
 }
 
 /// Skips the commands that give no picture. The error is that of the last one.
-fn open_next(commands: &mut impl Iterator<Item = Command>) -> Result<(Stream, VideoFrame)> {
+fn open_next(commands: &mut impl Iterator<Item = Attempt>) -> Result<(Stream, VideoFrame)> {
     let mut problem = anyhow!("nothing left to try");
     for command in commands {
         let opened = Stream::open(command).and_then(|mut stream| {
@@ -260,15 +273,20 @@ fn ffmpeg(path: &Path, blur: f32, properties: Properties, decoder: Decoder) -> C
 
 /// Pictures in the YUV4MPEG2 format.
 struct Stream {
-    child: Child,
-    output: ChildStdout,
+    /// Always set until dropped.
+    child: Option<Child>,
+    output: Output,
     width: u32,
     height: u32,
     interval: Duration,
 }
 
 impl Stream {
-    fn open(mut command: Command) -> Result<Self> {
+    fn open(attempt: Attempt) -> Result<Self> {
+        let Attempt {
+            mut command,
+            patience,
+        } = attempt;
         command.stdin(Stdio::null()).stdout(Stdio::piped());
         // SAFETY: plain syscall without pointers.
         unsafe {
@@ -278,10 +296,10 @@ impl Stream {
             });
         }
         let mut child = command.spawn().context(NO_FFMPEG)?;
-        let output = child.stdout.take().context("no output")?;
+        let pipe = child.stdout.take().context("no output")?;
         let mut stream = Self {
-            child,
-            output,
+            child: Some(child),
+            output: Output { pipe, patience },
             width: 0,
             height: 0,
             interval: Duration::ZERO,
@@ -307,8 +325,37 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        drop(self.child.kill());
-        drop(self.child.wait());
+        if let Some(mut child) = self.child.take() {
+            drop(child.kill());
+            // One that hangs in the driver may never end, and must not hold up the next.
+            drop(thread::Builder::new().spawn(move || child.wait()));
+        }
+    }
+}
+
+/// A pipe that gives up if nothing comes.
+struct Output {
+    pipe: ChildStdout,
+    patience: Option<Duration>,
+}
+
+impl Read for Output {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(patience) = self.patience {
+            let mut poll = libc::pollfd {
+                fd: self.pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let timeout = patience.as_millis().try_into().unwrap_or(libc::c_int::MAX);
+            // SAFETY: points to one valid entry, as announced.
+            match unsafe { libc::poll(&raw mut poll, 1, timeout) } {
+                0 => return Err(io::ErrorKind::TimedOut.into()),
+                -1 => return Err(io::Error::last_os_error()),
+                _ => {}
+            }
+        }
+        self.pipe.read(buffer)
     }
 }
 
@@ -367,10 +414,17 @@ mod tests {
 
     use super::*;
 
-    fn script(text: &str) -> Command {
+    fn script(text: &str) -> Attempt {
         let mut command = Command::new("sh");
         command.args(["-c", text]);
-        command
+        attempt(command)
+    }
+
+    fn attempt(command: Command) -> Attempt {
+        Attempt {
+            command,
+            patience: None,
+        }
     }
 
     /// Frames of 2x2 pixels, which count from 0.
@@ -446,12 +500,37 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_hangs_is_given_up() {
+        let hang = |text: &str| Attempt {
+            patience: Some(Duration::from_millis(150)),
+            ..script(&format!("{text}\nexec sleep 60"))
+        };
+        let (sender, frames) = channel::channel();
+        let two = COUNT.replace(" 2 3 4 5 6 7", "");
+        // At the start, in the middle of a picture, and after one.
+        let commands = vec![
+            hang(""),
+            hang("printf 'YUV4MPEG2 W2 H2 F50:1\\nFRAME\\nab'"),
+            hang(&two),
+            script(COUNT),
+        ];
+        let start = Instant::now();
+        let (first, playback) = play_output_of(commands, sender).unwrap();
+        assert_eq!(first.planes[0], 0);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        playback.buffers.send(Vec::new()).unwrap();
+        let all = collect(frames, Duration::from_millis(600));
+        let numbers: Vec<_> = all.iter().map(|(_, frame)| frame.planes[0]).collect();
+        assert_eq!(numbers, [1, 0, 1]);
+    }
+
+    #[test]
     fn what_is_no_video_is_an_error() {
         let play = |command| play_output_of(vec![command], channel::channel().0).map(|_| ());
         assert!(play(script("exit 1")).is_err());
         assert!(play(script("echo nonsense")).is_err());
         assert!(play(script("printf 'YUV4MPEG2 W2 H2 F50:1\\nFRAME\\nab'")).is_err());
-        let error = play(Command::new("/nonexistent")).unwrap_err();
+        let error = play(attempt(Command::new("/nonexistent"))).unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&NO_FFMPEG));
         let (sender, _frames) = channel::channel();
         assert!(super::play(Path::new("/dev/zero"), 0.0, false, sender).is_err());
@@ -490,7 +569,8 @@ mod tests {
         assert_eq!(properties.height, 1000);
         assert!(!properties.has_colour_space);
         for (blur, size) in [(0.0, (1920, 1000)), (60.0, (240, 124))] {
-            let mut stream = Stream::open(ffmpeg(&path, blur, properties, Decoder::Cpu)).unwrap();
+            let mut stream =
+                Stream::open(attempt(ffmpeg(&path, blur, properties, Decoder::Cpu))).unwrap();
             assert_eq!((stream.width, stream.height), size);
             assert_eq!(stream.interval.as_micros(), 16666, "at most 60 fps");
             // More than the file has, because it repeats.

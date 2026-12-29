@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: nested-test.sh [lock|greeter] [Hyprland|niri] [CONFIG]
-# Tests locking and unlocking, or a greetd login against a mock, inside a nested compositor. Niri runs inside an invisible weston.
+# Tests locking and unlocking, or a greetd login against a mock, inside an invisible nested compositor.
 # The nested compositor gets a private XDG_RUNTIME_DIR, so the running session cannot be locked.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,23 +14,32 @@ binary=$PWD/target/debug/examples/nested_e2e
 # Short on purpose: Unix socket paths are limited to 108 bytes.
 dir=$(mktemp -d /tmp/mlk.XXXX)
 chmod 700 "$dir"
-trap 'if [ "${weston-}" ]; then kill "$weston" || true; fi; rm -rf "$dir"' EXIT
-if [ "$compositor" = niri ]; then
-    # An invisible parent, because a desktop may slow windows that are off-screen down to one frame
-    # per second, and niri then handles input just as slowly. Hyprland cannot run inside weston.
-    XDG_RUNTIME_DIR=$dir weston --backend=headless --renderer=gl --refresh-rate=60000 \
-        --width=1280 --height=800 --socket=parent --no-config --idle-time=0 >"$dir/weston" 2>&1 &
-    weston=$!
+parents=
+trap 'for pid in $parents; do kill "$pid" || true; done; rm -rf "$dir"' EXIT
+# An invisible parent: a desktop may slow windows that are off-screen down to one frame per second, and
+# shortcuts pressed while the window has focus would mix with what the test types.
+XDG_RUNTIME_DIR=$dir weston --backend=headless --renderer=gl --refresh-rate=60000 \
+    --width=1280 --height=800 --socket=parent --no-config --idle-time=0 >"$dir/weston" 2>&1 &
+parents=$!
+wait_for() {
     for _ in $(seq 50); do
-        [ -S "$dir/parent" ] && break
+        [ -S "$1" ] && return
         sleep 0.1
     done
-    parent=$dir/parent
-else
-    case ${WAYLAND_DISPLAY:?run this from a Wayland session} in
-    /*) parent=$WAYLAND_DISPLAY ;;
-    *) parent=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;;
-    esac
+    echo "FAILED: no $1" >&2
+    exit 1
+}
+wait_for "$dir/parent"
+parent=$dir/parent
+if [ "$compositor" = Hyprland ]; then
+    # It cannot run inside weston, but inside a niri that does.
+    mkdir -m 700 "$dir/n"
+    echo 'hotkey-overlay { skip-at-startup; }' >"$dir/n/config.kdl"
+    env -u DISPLAY -u NIRI_SOCKET -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$dir/n" \
+        WAYLAND_DISPLAY="$parent" niri -c "$dir/n/config.kdl" >"$dir/n/log" 2>&1 &
+    parents="$! $parents"
+    wait_for "$dir/n/wayland-1"
+    parent=$dir/n/wayland-1
 fi
 case $compositor in
 Hyprland)

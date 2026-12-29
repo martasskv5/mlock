@@ -127,7 +127,7 @@ then it costs more than an image or a built-in shader. Pictures are scaled down 
 second at most, so a larger video looks no better and only takes more work.
 
 The GPU decodes the video if it can: with CUDA on NVIDIA, with VA-API on AMD and Intel. Otherwise, or if
-that stops working, the CPU does. The GPU way takes 100 to 200 MB more memory, and the video appears a
+that stops working or gets stuck, the CPU does. The GPU way takes 100 to 200 MB more memory, and the video appears a
 fraction of a second later. For a small video, `gpu_video = false` may be the better choice.
 
 For the greeter, the file has to be readable by everyone, for example in `/etc/mlock`.
