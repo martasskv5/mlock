@@ -195,6 +195,8 @@ struct View {
     scale: u32,
     /// A frame callback is outstanding, so the compositor does not want a new frame yet.
     frame_pending: bool,
+    /// A frame callback was requested and has not fired; it may still wait for its commit.
+    callback_requested: bool,
     needs_redraw: bool,
 }
 
@@ -437,6 +439,7 @@ impl View {
             size: None,
             scale,
             frame_pending: false,
+            callback_requested: false,
             needs_redraw: true,
         }
     }
@@ -466,7 +469,10 @@ impl View {
         };
         // Both requests take effect with the commit Vulkan makes when presenting.
         surface.set_buffer_scale(self.scale as i32);
-        surface.frame(qh, FrameCallbackData(surface.clone()));
+        if !self.callback_requested {
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+            self.callback_requested = true;
+        }
         Ok(renderer.render(swapchain, scene)?)
     }
 }
@@ -571,6 +577,7 @@ impl CompositorHandler for App {
             return;
         };
         self.views[index].frame_pending = false;
+        self.views[index].callback_requested = false;
         // Checked before stepping, so the settled end of an animation is drawn too.
         let animating = self.state.is_animating();
         if animating {
@@ -678,9 +685,10 @@ impl SeatHandler for App {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
-        self.keyboards.retain(|(s, _)| *s != seat);
-        self.pointers.retain(|(s, _)| *s != seat);
+    fn remove_seat(&mut self, conn: &Connection, qh: &QueueHandle<Self>, seat: WlSeat) {
+        for capability in [Capability::Keyboard, Capability::Pointer] {
+            self.remove_capability(conn, qh, seat.clone(), capability);
+        }
     }
 }
 

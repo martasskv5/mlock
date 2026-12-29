@@ -75,6 +75,14 @@ impl GreetdBackend {
         result.map(|_| ())
     }
 
+    /// Cleans up after greetd reported an error, which matters more to the caller than a failure
+    /// to cancel. A broken connection is reopened by the next `begin`.
+    fn cancel_failed_session(&mut self) {
+        if let Err(error) = self.send_cancel() {
+            log::warn!("cannot cancel the failed login: {error}");
+        }
+    }
+
     fn map_response(&mut self, response: Response) -> Result<AuthStep, AuthError> {
         match response {
             Response::Success => {
@@ -109,9 +117,7 @@ impl GreetdBackend {
                 error_type,
                 description,
             } => {
-                let cancelled = self.send_cancel();
-                self.state = State::Idle;
-                cancelled?;
+                self.cancel_failed_session();
                 match error_type {
                     ErrorType::AuthError => Ok(AuthStep::Denied {
                         message: "Authentication failed".to_string(),
@@ -165,9 +171,7 @@ impl AuthBackend for GreetdBackend {
                 Ok(())
             }
             Response::Error { description, .. } => {
-                let cancelled = self.send_cancel();
-                self.state = State::Idle;
-                cancelled?;
+                self.cancel_failed_session();
                 Err(AuthError::Protocol(description))
             }
             Response::AuthMessage { .. } => Err(AuthError::Protocol(
@@ -647,6 +651,28 @@ mod tests {
             other => panic!("expected io error, got {other:?}"),
         }
         assert_eq!(backend.begin("alice").unwrap(), AuthStep::Authenticated);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn denial_survives_a_closed_connection() {
+        let (_dir, path, handle) = spawn_server(|listener| {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            send_response(
+                &mut stream,
+                Response::Error {
+                    error_type: ErrorType::AuthError,
+                    description: String::new(),
+                },
+            );
+        });
+
+        let mut backend = GreetdBackend::connect(&path).unwrap();
+        assert!(matches!(
+            backend.begin("alice"),
+            Ok(AuthStep::Denied { .. })
+        ));
         handle.join().unwrap();
     }
 

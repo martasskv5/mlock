@@ -70,10 +70,11 @@ fn main() -> Result<()> {
     // The nested compositor runs with a private runtime directory. In there the real session's
     // socket has no name, so a relative display cannot reach it.
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    // Resolved, because /var/run is a symlink to /run.
+    let resolved = Path::new(&runtime).canonicalize()?;
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     ensure!(
-        !runtime.is_empty()
-            && !Path::new(&runtime).starts_with("/run")
+        !resolved.starts_with("/run")
             && !display.is_empty()
             && !display.contains('/')
             && std::env::var_os("WAYLAND_SOCKET").is_none(),

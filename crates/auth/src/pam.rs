@@ -232,6 +232,9 @@ extern "C" fn converse(
     let Ok(count) = usize::try_from(count) else {
         return ffi::PAM_CONV_ERR;
     };
+    if messages.is_null() || responses.is_null() || data.is_null() {
+        return ffi::PAM_CONV_ERR;
+    }
     // SAFETY: `data` is the `Port` passed to `pam_start_confdir`, and PAM passes `count` valid
     // messages. PAM takes ownership of the calloc'ed answers and frees them, but only when we
     // return success.
@@ -243,8 +246,11 @@ extern "C" fn converse(
             return ffi::PAM_BUF_ERR;
         }
         for i in 0..count {
-            let message = &**messages.add(i);
-            match answer(port, message) {
+            let answer = match (*messages.add(i)).as_ref() {
+                Some(message) => answer(port, message),
+                None => Err(ffi::PAM_CONV_ERR),
+            };
+            match answer {
                 Ok(text) => (*answers.add(i)).text = text,
                 Err(status) => {
                     for j in 0..i {

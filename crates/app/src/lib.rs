@@ -3,6 +3,7 @@
 pub mod cli;
 mod preview;
 mod wayland;
+mod wiping_alloc;
 mod worker;
 
 use std::{ffi::CStr, io, mem::MaybeUninit, path::Path, ptr};
