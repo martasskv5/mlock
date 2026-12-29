@@ -11,8 +11,9 @@ This needs a `~/.config/mlock/config.toml` that includes `theme.toml`, and the t
 `~/.config/mlock/themes`. Copy both from
 [`dist`](https://github.com/martasskv5/mlock/tree/main/dist).
 
-The wallpapers in the pictures are not part of the themes: they are stills of the `waves` and `aurora`
-[backgrounds](configuration.md#background).
+The wallpapers in the pictures do not come with mlock and belong to their authors. Set your own as `image`
+in [`[background]`](configuration.md#background). The one behind the default theme is a still of the `waves`
+shader.
 
 ## Default
 
