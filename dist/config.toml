@@ -1,46 +1,14 @@
-# mlock configuration. Every key is optional; these are the defaults.
+# mlock's master file. Every key is optional; these are the defaults.
 #
 # /etc/mlock/config.toml         the greeter and the lockscreen
-# ~/.config/mlock/config.toml    the lockscreen; overrides single keys of the file above
+# ~/.config/mlock/config.toml    the lockscreen; overrides single keys of the files above
 
-[theme]
-background = "#11111b"
-text = "#cdd6f4"
-muted = "#9399b2"
-field = "#1e1e2e"
-accent = "#89b4fa"
-error = "#f38ba8"
-font_family = "sans-serif"
-clock_format = "%H:%M"
-date_format = "%A, %-d %B"
-# The settings popover; the last two digits are how strongly it tints what is behind it
-panel = "#1e1e2e99"
-# How the dots react to a keystroke: "pop", "drop", "pulse" or "none"
-typing_indicator = "pop"
-
-# Lengths are pixels on a 1080p output and scale with the real one
-[layout]
-# Heights of the clock and the input field, 0 is the top of the screen and 1 the bottom
-clock_position = 0.34
-input_position = 0.62
-clock_size = 128
-date_size = 26
-input_width = 340
-input_height = 56
-input_radius = 28
-# Scales the gaps between the lines of text
-spacing = 1.0
-
-# The settings gear; Ctrl+, opens it too
-[settings]
-# "top-left", "top-right", "bottom-left" or "bottom-right"
-position = "bottom-right"
-# Distance from both screen edges
-margin = 32
-icon_size = 26
+# More files, relative to this one or starting with ~/. Later ones override earlier ones, and this
+# file overrides them all. Each may contain any section.
+include = ["colors.toml", "widgets.toml"]
 
 [background]
-# The first of these that is set and can be loaded is shown: image, shader, theme.background.
+# The first of these that is set and can be loaded is shown: image, shader, colors.background.
 # Setting either one in ~/.config/mlock/config.toml replaces both of /etc/mlock/config.toml.
 # PNG, JPEG or WebP, absolute or starting with ~/; scaled and cropped to 1920x1080
 image = ""
@@ -48,7 +16,7 @@ image = ""
 shader = ""
 # Blur radius in pixels, 0 to 200
 blur = 0.0
-# Fade towards theme.background for legibility, 0 to 1
+# Fade towards colors.background for legibility, 0 to 1
 dim = 0.3
 # Freeze the shader after this many seconds without input; 0 never does
 pause_after = 60

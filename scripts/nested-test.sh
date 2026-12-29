@@ -14,7 +14,7 @@ binary=$PWD/target/debug/examples/nested_e2e
 # Short on purpose: Unix socket paths are limited to 108 bytes.
 dir=$(mktemp -d /tmp/mlk.XXXX)
 chmod 700 "$dir"
-trap 'kill ${weston-} 2>/dev/null; rm -rf "$dir"' EXIT
+trap 'if [ "${weston-}" ]; then kill "$weston" || true; fi; rm -rf "$dir"' EXIT
 if [ "$compositor" = niri ]; then
     # An invisible parent, because a desktop may slow windows that are off-screen down to one frame
     # per second, and niri then handles input just as slowly. Hyprland cannot run inside weston.

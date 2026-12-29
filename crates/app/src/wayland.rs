@@ -234,8 +234,8 @@ pub fn run(
 fn clock_text(config: &Config) -> ClockText {
     let format = |format: &str| clock::format_now(format).unwrap_or_default();
     ClockText {
-        time: format(&config.theme.clock_format),
-        date: format(&config.theme.date_format),
+        time: format(&config.widgets.clock.format),
+        date: format(&config.widgets.date.format),
     }
 }
 
@@ -703,8 +703,8 @@ impl App {
         let is_active = self.active_surface.as_ref() == Some(&event.surface);
         // Otherwise an animation started below would skip the time since the last frame.
         self.advance_animations();
-        let settings = &self.config.settings;
-        let target = self.menu.target_at(settings, size, is_active, point);
+        let config = &self.config;
+        let target = self.menu.target_at(config, size, is_active, point);
         let mut changed = false;
         match event.kind {
             PointerEventKind::Motion { .. } => {
@@ -742,8 +742,8 @@ impl App {
                     && matches!(target, Target::Item(_) | Target::Panel) =>
             {
                 let down = vertical.absolute > 0.0;
-                self.menu.scroll(settings, size, point.1, down);
-                let target = self.menu.target_at(settings, size, is_active, point);
+                self.menu.scroll(config, size, point.1, down);
+                let target = self.menu.target_at(config, size, is_active, point);
                 self.menu.set_hover(target);
                 changed = true;
             }

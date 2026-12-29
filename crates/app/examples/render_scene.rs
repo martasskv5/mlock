@@ -1,18 +1,18 @@
 //! Renders UI states offscreen to PPM files in the given directory, without any window. A second
-//! argument names a wallpaper to try.
+//! argument names a configuration file to use.
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use mlock_core::{
     AuthStep, BackdropInputs, Config, Key, PromptKind, SessionCapabilities, UiState,
     clock::format_now,
-    config::Corner,
     layout::{ClockText, build_scene},
     menu::{Choice, Item, Menu, Section},
+    widgets::Corner,
 };
 use mlock_render::{Backdrop, Renderer, shaders, wallpaper};
 
@@ -20,12 +20,19 @@ fn main() -> Result<()> {
     let dir = PathBuf::from(
         std::env::args()
             .nth(1)
-            .context("usage: render_scene DIR [WALLPAPER]")?,
+            .context("usage: render_scene DIR [CONFIG]")?,
     );
-    let config = Config::default();
+    let config = match std::env::args().nth(2) {
+        Some(path) => {
+            let (config, errors) = Config::load(&[path.as_ref()], None);
+            ensure!(errors.is_empty(), "{errors:?}");
+            config
+        }
+        None => Config::default(),
+    };
     let clock = ClockText {
-        time: format_now(&config.theme.clock_format).context("bad clock format")?,
-        date: format_now(&config.theme.date_format).context("bad date format")?,
+        time: format_now(&config.widgets.clock.format).context("bad clock format")?,
+        date: format_now(&config.widgets.date.format).context("bad date format")?,
     };
     let mut renderer = Renderer::new()?;
     let no_menu = Menu::new(Vec::new());
@@ -100,7 +107,7 @@ fn main() -> Result<()> {
     }
     opening.step(0.08);
     let mut top_left = config.clone();
-    top_left.settings.position = Corner::TopLeft;
+    top_left.widgets.settings.anchor = Corner::TopLeft;
     for (name, menu, config) in [
         ("popover", &settled, &config),
         ("popover-opening", &opening, &config),
@@ -114,15 +121,14 @@ fn main() -> Result<()> {
             1080,
         )?;
     }
-    // An optional image, blurred, as the second argument.
-    if let Some(path) = std::env::args().nth(2) {
+    if config.background.has_image() {
         let start = std::time::Instant::now();
-        let image = wallpaper::load(path.as_ref(), 24.0)?;
+        let image = wallpaper::load(&config.background.image, config.background.blur)?;
         println!("wallpaper loaded in {:?}", start.elapsed());
         renderer.set_backdrop(Backdrop::Image(image))?;
         let scene = build_scene(
-            &greeter,
-            (&no_menu, false),
+            &lock,
+            (&settled, false),
             &config,
             &clock,
             animated,

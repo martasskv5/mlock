@@ -1,10 +1,11 @@
 //! The settings popover: what it lists, where it goes and how it reacts.
 
 use crate::{
-    config::{Corner, PowerAction, SettingsConfig, Theme},
+    config::{Config, PowerAction},
     layout::unit,
     scene::{Color, Icon, IconKind, Overlay, RectShape, TextAlign, TextRun},
     spring::Spring,
+    widgets::Corner,
 };
 
 const PANEL_WIDTH: f32 = 320.0;
@@ -274,7 +275,7 @@ impl Menu {
     /// popover belongs to that output.
     pub fn target_at(
         &self,
-        settings: &SettingsConfig,
+        config: &Config,
         (width, height): (u32, u32),
         shows_popover: bool,
         (x, y): (f32, f32),
@@ -282,8 +283,8 @@ impl Menu {
         if self.is_empty() {
             return Target::Outside;
         }
-        let geometry = self.geometry(settings, width as f32, height as f32);
-        if geometry.gear.contains(x, y) {
+        let geometry = self.geometry(config, width as f32, height as f32);
+        if config.widgets.settings.visible && geometry.gear.contains(x, y) {
             return Target::Gear;
         }
         if !(self.is_open && shows_popover && geometry.panel.contains(x, y)) {
@@ -300,14 +301,8 @@ impl Menu {
     }
 
     /// Scrolls the section under the pointer by one entry.
-    pub fn scroll(
-        &mut self,
-        settings: &SettingsConfig,
-        (width, height): (u32, u32),
-        y: f32,
-        down: bool,
-    ) {
-        let geometry = self.geometry(settings, width as f32, height as f32);
+    pub fn scroll(&mut self, config: &Config, (width, height): (u32, u32), y: f32, down: bool) {
+        let geometry = self.geometry(config, width as f32, height as f32);
         // Sections are sorted from top to bottom.
         let Some(section) = geometry.sections.iter().rfind(|s| s.title.y <= y) else {
             return;
@@ -320,19 +315,22 @@ impl Menu {
         };
     }
 
-    fn geometry(&self, settings: &SettingsConfig, width: f32, height: f32) -> Geometry {
-        let unit = unit(width, height);
-        let (is_left, is_top) = match settings.position {
+    fn geometry(&self, config: &Config, width: f32, height: f32) -> Geometry {
+        let settings = &config.widgets.settings;
+        // The margin belongs to the screen, everything else to the popover.
+        let screen_unit = unit(width, height) * config.widgets.scale;
+        let unit = screen_unit * settings.scale;
+        let (is_left, is_top) = match settings.anchor {
             Corner::TopLeft => (true, true),
             Corner::TopRight => (false, true),
             Corner::BottomLeft => (true, false),
             Corner::BottomRight => (false, false),
         };
-        let size = settings.icon_size * unit;
+        let size = settings.size * unit;
         // A margin that leaves no room for the popover is reduced.
         let sections = self.sections.iter().filter(|s| !s.items.is_empty()).count() as f32;
         let smallest = 2.0 * PADDING + sections * (TITLE_HEIGHT + ROW_HEIGHT);
-        let margin = (settings.margin * unit)
+        let margin = (settings.margin * screen_unit)
             .min((width - PANEL_WIDTH * unit) / 2.0)
             .min((height - size - (GAP + GEAR_PADDING + smallest) * unit) / 2.0)
             .max(0.0);
@@ -430,37 +428,46 @@ impl Menu {
     /// The gear and what is behind it.
     pub(crate) fn draw_gear(
         &self,
-        settings: &SettingsConfig,
-        theme: &Theme,
+        config: &Config,
         (width, height): (f32, f32),
     ) -> Option<(RectShape, Icon)> {
-        if self.is_empty() {
+        let settings = &config.widgets.settings;
+        if self.is_empty() || !settings.visible {
             return None;
         }
-        let gear = self.geometry(settings, width, height).gear;
+        let Geometry { gear, unit, .. } = self.geometry(config, width, height);
+        let opacity = settings.opacity * config.widgets.opacity;
         let is_lit = self.is_open || self.hover == Target::Gear;
+        let color = if is_lit {
+            settings.active_color
+        } else {
+            settings.color
+        };
         let icon = Icon {
             kind: IconKind::Gear,
             x: gear.x + gear.width / 2.0,
             y: gear.y + gear.height / 2.0,
-            size: settings.icon_size * unit(width, height),
+            size: settings.size * unit,
             rotation: self.progress.value * std::f32::consts::FRAC_PI_2,
-            color: if is_lit { theme.text } else { theme.muted },
+            color: color.resolve(&config.colors).fade(opacity),
         };
-        let highlight = theme.text.fade(if is_lit { 0.1 } else { 0.0 });
+        let highlight = config
+            .colors
+            .text
+            .fade(if is_lit { 0.1 * opacity } else { 0.0 });
         Some((gear.shape(gear.height / 2.0, highlight), icon))
     }
 
     pub(crate) fn draw_popover(
         &self,
-        settings: &SettingsConfig,
-        theme: &Theme,
+        config: &Config,
         (width, height): (f32, f32),
     ) -> Option<Overlay> {
         if !self.is_visible() || self.is_empty() {
             return None;
         }
-        let geometry = self.geometry(settings, width, height);
+        let (settings, colors) = (&config.widgets.settings, &config.colors);
+        let geometry = self.geometry(config, width, height);
         let unit = geometry.unit;
         let opacity = self.progress.value.clamp(0.0, 1.0);
         // The contents are not scaled, so they wait until the card is almost large enough.
@@ -469,7 +476,7 @@ impl Menu {
         let scale = 0.96 + 0.04 * self.progress.value;
         let slide = (1.0 - self.progress.value) * 28.0 * unit;
         let is_top = geometry.gear.y < geometry.panel.y;
-        let is_left = matches!(settings.position, Corner::TopLeft | Corner::BottomLeft);
+        let is_left = matches!(settings.anchor, Corner::TopLeft | Corner::BottomLeft);
         let mut panel = geometry.panel;
         panel.width *= scale;
         panel.height *= scale;
@@ -491,8 +498,8 @@ impl Menu {
         let mut overlay = Overlay {
             panel: RectShape {
                 border_width: unit.max(1.0),
-                border: theme.text.fade(0.12),
-                ..panel.shape(18.0 * unit, theme.panel)
+                border: colors.text.fade(0.12),
+                ..panel.shape(settings.radius * unit, colors.panel)
             },
             opacity,
             rects: Vec::new(),
@@ -504,7 +511,7 @@ impl Menu {
             x: x + dx,
             y: y + dy,
             size: size * unit,
-            family: theme.font_family.clone(),
+            family: config.widgets.font(&settings.font).to_owned(),
             weight,
             color: color.fade(content_opacity),
             align,
@@ -520,7 +527,7 @@ impl Menu {
                 title_y,
                 13.0,
                 600,
-                theme.muted,
+                colors.muted,
                 TextAlign::Left,
             ));
             let shown = visible.rows.len();
@@ -536,7 +543,7 @@ impl Menu {
                     title_y,
                     13.0,
                     400,
-                    theme.muted,
+                    colors.muted,
                     TextAlign::Right,
                 ));
             }
@@ -546,21 +553,21 @@ impl Menu {
                 let position = (visible.index, index);
                 let is_focused = self.focus == Some(position);
                 if is_focused || self.hover == Target::Item(position) {
-                    let mut shape = row.shape(10.0 * unit, theme.text.fade(0.1 * content_opacity));
+                    let mut shape = row.shape(10.0 * unit, colors.text.fade(0.1 * content_opacity));
                     shape.x += dx;
                     shape.y += dy;
                     if is_focused {
                         shape.border_width = unit.max(1.0);
-                        shape.border = theme.accent.fade(content_opacity);
+                        shape.border = colors.accent.fade(content_opacity);
                     }
                     overlay.rects.push(shape);
                 }
                 let is_armed =
                     matches!(item.choice, Choice::Power(action) if self.armed == Some(action));
                 let (label, color) = if is_armed {
-                    (format!("{}: press again", item.label), theme.error)
+                    (format!("{}: press again", item.label), colors.error)
                 } else {
-                    (shorten(&item.label), theme.text)
+                    (shorten(&item.label), colors.text)
                 };
                 let y = row.y + row.height / 2.0;
                 overlay.texts.push(text(
@@ -579,7 +586,7 @@ impl Menu {
                         y: y + dy,
                         size: 16.0 * unit,
                         rotation: 0.0,
-                        color: theme.accent.fade(content_opacity),
+                        color: colors.accent.fade(content_opacity),
                     });
                 }
             }
@@ -638,11 +645,10 @@ mod tests {
         menu
     }
 
-    fn settings(position: Corner) -> SettingsConfig {
-        SettingsConfig {
-            position,
-            ..Default::default()
-        }
+    fn settings(anchor: Corner) -> Config {
+        let mut config = Config::default();
+        config.widgets.settings.anchor = anchor;
+        config
     }
 
     const CORNERS: [Corner; 4] = [
@@ -675,11 +681,9 @@ mod tests {
     fn an_excessive_margin_keeps_the_popover_on_screen() {
         let menu = open(vec![users(9), users(9), power()]);
         for position in CORNERS {
-            let settings = SettingsConfig {
-                position,
-                margin: 400.0,
-                icon_size: 100.0,
-            };
+            let mut settings = settings(position);
+            settings.widgets.settings.margin = 400.0;
+            settings.widgets.settings.size = 100.0;
             for (width, height) in [(1920.0, 1080.0), (1080.0, 1920.0), (1280.0, 720.0)] {
                 let panel = menu.geometry(&settings, width, height).panel;
                 assert!(panel.width >= 200.0);
@@ -717,7 +721,7 @@ mod tests {
 
     #[test]
     fn closed_or_empty_menus_catch_nothing() {
-        let settings = SettingsConfig::default();
+        let settings = Config::default();
         let open_menu = open(vec![users(2)]);
         let row = open_menu.geometry(&settings, 1920.0, 1080.0).sections[0].rows[0];
         let menu = Menu::new(vec![users(2)]);
@@ -728,18 +732,13 @@ mod tests {
         let mut empty = Menu::new(vec![users(0)]);
         empty.toggle();
         assert!(!empty.is_open());
-        let theme = Theme::default();
-        assert!(
-            empty
-                .draw_gear(&settings, &theme, (1920.0, 1080.0))
-                .is_none()
-        );
+        assert!(empty.draw_gear(&settings, (1920.0, 1080.0)).is_none());
     }
 
     #[test]
     fn focus_wraps_and_scrolls_into_view() {
         let mut menu = open(vec![users(20), power()]);
-        let settings = SettingsConfig::default();
+        let settings = Config::default();
         assert_eq!(menu.activate_focused(), None);
         for _ in 0..12 {
             menu.move_focus(true);
@@ -760,7 +759,7 @@ mod tests {
     #[test]
     fn scrolling_stops_at_both_ends() {
         let mut menu = open(vec![users(8)]);
-        let settings = SettingsConfig::default();
+        let settings = Config::default();
         let y = menu.geometry(&settings, 1920.0, 1080.0).sections[0].rows[0].y;
         for (down, expected) in [(true, 2), (false, 0)] {
             for _ in 0..5 {
@@ -787,11 +786,10 @@ mod tests {
 
     #[test]
     fn opens_and_closes_with_a_spring() {
-        let settings = SettingsConfig::default();
-        let theme = Theme::default();
+        let settings = Config::default();
         let size = (1920.0, 1080.0);
         let mut menu = Menu::new(vec![users(2)]);
-        assert!(menu.draw_popover(&settings, &theme, size).is_none());
+        assert!(menu.draw_popover(&settings, size).is_none());
         menu.toggle();
         assert!(menu.is_animating());
         let mut highest = 0.0f32;
@@ -801,10 +799,7 @@ mod tests {
         }
         assert!(highest > 1.0, "no bounce");
         assert!(!menu.is_animating());
-        assert_eq!(
-            menu.draw_popover(&settings, &theme, size).unwrap().opacity,
-            1.0
-        );
+        assert_eq!(menu.draw_popover(&settings, size).unwrap().opacity, 1.0);
         menu.close();
         let mut was_visible = true;
         for _ in 0..300 {
@@ -814,19 +809,18 @@ mod tests {
         }
         assert!(!menu.is_animating());
         assert!(!menu.is_visible());
-        assert!(menu.draw_popover(&settings, &theme, size).is_none());
+        assert!(menu.draw_popover(&settings, size).is_none());
     }
 
     #[test]
     fn contents_never_leave_the_card() {
-        let theme = Theme::default();
         for position in CORNERS {
             let settings = settings(position);
             let mut menu = Menu::new(vec![users(3), power()]);
             menu.toggle();
             for _ in 0..300 {
                 menu.step(1.0 / 144.0);
-                let Some(overlay) = menu.draw_popover(&settings, &theme, (1920.0, 1080.0)) else {
+                let Some(overlay) = menu.draw_popover(&settings, (1920.0, 1080.0)) else {
                     continue;
                 };
                 let panel = overlay.panel;

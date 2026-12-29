@@ -16,7 +16,10 @@ use anyhow::{Result, bail, ensure};
 use greetd_ipc::{AuthMessageType, ErrorType, Request, Response, codec::SyncCodec};
 use mlock::cli::Mode;
 use mlock_auth::{AuthBackend, AuthError};
-use mlock_core::{AuthStep, Config, PromptKind, Secret, accounts, sessions};
+use mlock_core::{
+    AuthStep, Config, PromptKind, Secret, accounts, sessions,
+    widgets::{Corner, Widgets},
+};
 use smithay_client_toolkit::reexports::{
     client::{
         Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
@@ -110,8 +113,10 @@ fn main() -> Result<()> {
 
 fn lock(config: &Path) -> Result<()> {
     // The gear opens the popover; the third background is always a shader.
-    let typist = Typist::spawn(&["ab\n", "@", "vvv\n", "!", "abc\n"])?;
-    let mut config = Config::load(&[config], None)?;
+    let (mut config, errors) = Config::load(&[config], None);
+    ensure!(errors.is_empty(), "{errors:?}");
+    let lines = &["ab\n", "@", "vvv\n", "!", "abc\n"];
+    let typist = Typist::spawn(lines, &config.widgets)?;
     // A wrong key press must not suspend the machine.
     config.lock.power_actions.clear();
     mlock::run(
@@ -131,11 +136,12 @@ fn greeter(config: &Path, is_second: bool) -> Result<()> {
     let server = thread::spawn(move || mock_greetd(&listener, is_second));
     // The first listed user is preselected. Escape asks for a name instead. Then the popover picks
     // the first listed user again and the last session.
-    let typist = Typist::spawn(if is_second {
+    let lines: &[_] = if is_second {
         &["ab\n", "abc\n"]
     } else {
         &["!", "cab\n", ",", "v\n", "^\n", "!", "ab\n", "abc\n"]
-    })?;
+    };
+    let typist = Typist::spawn(lines, &Widgets::default())?;
     // SAFETY: the other threads do not touch the environment.
     unsafe { std::env::set_var("GREETD_SOCK", &socket) };
     mlock::start(Mode::Greeter, Some(config))?;
@@ -208,6 +214,7 @@ struct Typist {
     client: Client,
     keyboard: VirtualKeyboard,
     pointer: VirtualPointer,
+    widgets: Widgets,
 }
 
 /// The position of each character is its evdev code minus one.
@@ -223,7 +230,7 @@ struct Client {
 }
 
 impl Typist {
-    fn connect() -> Result<Self> {
+    fn connect(widgets: Widgets) -> Result<Self> {
         let conn = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<Client>(&conn)?;
         let qh = queue.handle();
@@ -247,12 +254,16 @@ impl Typist {
             client,
             keyboard,
             pointer,
+            widgets,
         })
     }
 
     /// Types `lines` one after another, leaving time for the UI to appear and react.
-    fn spawn(lines: &'static [&'static str]) -> Result<thread::JoinHandle<Result<()>>> {
-        let mut typist = Self::connect()?;
+    fn spawn(
+        lines: &'static [&'static str],
+        widgets: &Widgets,
+    ) -> Result<thread::JoinHandle<Result<()>>> {
+        let mut typist = Self::connect(widgets.clone())?;
         Ok(thread::spawn(move || {
             for (index, line) in lines.iter().enumerate() {
                 // Generous at first: keys typed before the window has focus are lost.
@@ -264,11 +275,17 @@ impl Typist {
         }))
     }
 
-    /// Clicks where the default configuration puts the gear.
+    /// Clicks where the configuration puts the gear.
     fn click_gear(&mut self) -> Result<()> {
         let (width, height) = (self.client.width as f32, self.client.height as f32);
-        let distance = (32.0 + 13.0) * (height / 1080.0).min(width / 1000.0).max(0.3);
-        let (x, y) = ((width - distance) as u32, (height - distance) as u32);
+        let gear = &self.widgets.settings;
+        let distance = (gear.margin + gear.size * gear.scale / 2.0)
+            * self.widgets.scale
+            * (height / 1080.0).min(width / 1000.0).max(0.3);
+        let is_left = matches!(gear.anchor, Corner::TopLeft | Corner::BottomLeft);
+        let is_top = matches!(gear.anchor, Corner::TopLeft | Corner::TopRight);
+        let x = if is_left { distance } else { width - distance } as u32;
+        let y = if is_top { distance } else { height - distance } as u32;
         let y = if self.client.is_flipped {
             self.client.height - y
         } else {

@@ -2,16 +2,15 @@
 
 use crate::{
     auth::{MessageKind, PromptKind},
-    config::{Config, TypingIndicator},
+    config::Config,
     menu::Menu,
     scene::{BackdropInputs, Color, RectShape, Scene, TextAlign, TextRun},
     state::{Phase, UiState},
+    widgets::{Anchor, TextStyle, TypingIndicator},
 };
 
-const DOT_SIZE: f32 = 10.0;
-const DOT_SPACING: f32 = 20.0;
-/// Generous average for the 20 pixel text in the field.
-const CHAR_WIDTH: f32 = 14.0;
+/// Generous average width of a character, as a fraction of the font size.
+const CHAR_WIDTH: f32 = 0.7;
 
 pub struct ClockText {
     pub time: String,
@@ -22,6 +21,51 @@ pub struct ClockText {
 /// covers HiDPI because the dimensions are physical.
 pub(crate) fn unit(width: f32, height: f32) -> f32 {
     (height / 1080.0).min(width / 1000.0).max(0.3)
+}
+
+/// Where a widget ended up.
+#[derive(Clone, Copy)]
+struct Spot {
+    /// Horizontal anchor, interpreted by `align`.
+    x: f32,
+    /// Vertical centre.
+    y: f32,
+    align: TextAlign,
+    scale: f32,
+}
+
+struct Placer {
+    width: f32,
+    height: f32,
+    unit: f32,
+}
+
+impl Placer {
+    /// Places a widget that is `size` pixels high after its own scaling. `None` if the anchor is
+    /// another widget.
+    fn on_screen(&self, anchor: Anchor, offset: [f32; 2], scale: f32, size: f32) -> Option<Spot> {
+        let (column, row) = anchor.on_screen()?;
+        Some(Spot {
+            x: self.width * column + offset[0] * self.unit,
+            y: self.height * row + offset[1] * self.unit + (0.5 - row) * size,
+            align: match column {
+                0.0 => TextAlign::Left,
+                1.0 => TextAlign::Right,
+                _ => TextAlign::Center,
+            },
+            scale,
+        })
+    }
+
+    fn at(&self, parent: Spot, offset: [f32; 2], scale: f32) -> Spot {
+        let unit = self.unit * parent.scale;
+        Spot {
+            x: parent.x + offset[0] * unit,
+            y: parent.y + offset[1] * unit,
+            align: parent.align,
+            scale,
+        }
+    }
 }
 
 /// Lays the UI out for a `width` x `height` pixel output. The gear shows on every output, the popover
@@ -36,108 +80,151 @@ pub fn build_scene(
     height: u32,
 ) -> Scene {
     let (width, height) = (width as f32, height as f32);
-    let unit = unit(width, height);
-    let (theme, layout) = (&config.theme, &config.layout);
-    let gap = layout.spacing * unit;
-    let center = width / 2.0;
+    let (widgets, colors) = (&config.widgets, &config.colors);
+    let input = &widgets.input;
+    let unit = unit(width, height) * widgets.scale;
+    let placer = Placer {
+        width,
+        height,
+        unit,
+    };
     let mut rects = Vec::new();
     let mut texts = Vec::new();
 
-    let mut text = |text: String, x: f32, y: f32, size: f32, weight: u16, color: Color| {
-        if !text.is_empty() {
+    let clock_style = widgets.clock.style();
+    // Validated to be on screen, as is the input field.
+    let middle = Spot {
+        x: width / 2.0,
+        y: height / 2.0,
+        align: TextAlign::Center,
+        scale: 1.0,
+    };
+    let clock_spot = placer
+        .on_screen(
+            clock_style.anchor,
+            clock_style.offset,
+            clock_style.scale,
+            clock_style.size * clock_style.scale * unit,
+        )
+        .unwrap_or(middle);
+
+    let field_unit = unit * input.scale;
+    let (field_width, field_height) = (input.width * field_unit, input.height * field_unit);
+    let mut field_spot = placer
+        .on_screen(input.anchor, input.offset, input.scale, field_height)
+        .unwrap_or(middle);
+    field_spot.x += match field_spot.align {
+        TextAlign::Left => field_width / 2.0,
+        TextAlign::Center => 0.0,
+        TextAlign::Right => -field_width / 2.0,
+    };
+    field_spot.align = TextAlign::Center;
+
+    let place = |style: &TextStyle| match style.anchor {
+        Anchor::Clock => placer.at(clock_spot, style.offset, style.scale),
+        Anchor::Input => placer.at(field_spot, style.offset, style.scale),
+        screen => placer
+            .on_screen(
+                screen,
+                style.offset,
+                style.scale,
+                style.size * style.scale * unit,
+            )
+            .unwrap_or(middle),
+    };
+    let mut text = |text: String, style: &TextStyle, spot: Spot, color: Color| {
+        if style.visible && !text.is_empty() {
             texts.push(TextRun {
                 text,
-                x,
-                y,
-                size: size * unit,
-                family: theme.font_family.clone(),
-                weight,
-                color,
-                align: TextAlign::Center,
+                x: spot.x,
+                y: spot.y,
+                size: style.size * spot.scale * unit,
+                family: widgets.font(style.font).to_owned(),
+                weight: style.weight,
+                color: color.fade(style.opacity * widgets.opacity),
+                align: spot.align,
             });
         }
     };
 
-    let clock_y = height * layout.clock_position;
-    text(
-        clock.time.clone(),
-        center,
-        clock_y,
-        layout.clock_size,
-        600,
-        theme.text,
-    );
-    text(
-        clock.date.clone(),
-        center,
-        clock_y + layout.clock_size * 0.5 * unit + 32.0 * gap,
-        layout.date_size,
-        400,
-        theme.muted,
-    );
-
-    let field_y = height * layout.input_position;
-    let field_x = center + state.shake() * 14.0 * unit;
-    let is_error = matches!(state.message(), Some(m) if m.kind == MessageKind::Error);
+    let color = clock_style.color.resolve(colors);
+    text(clock.time.clone(), &clock_style, clock_spot, color);
+    let style = widgets.date.style();
+    let color = style.color.resolve(colors);
+    text(clock.date.clone(), &style, place(&style), color);
     if let Some(name) = state.username() {
-        text(
-            name.to_owned(),
-            center,
-            field_y - layout.input_height * 0.5 * unit - 30.0 * gap,
-            22.0,
-            500,
-            theme.text,
-        );
+        let style = widgets.username.style();
+        let color = style.color.resolve(colors);
+        text(name.to_owned(), &style, place(&style), color);
     }
 
-    let border = if is_error {
-        theme.error
-    } else {
-        theme
-            .muted
-            .fade(0.35)
-            .mix(theme.accent, state.typing_energy())
+    let field_opacity = input.opacity * widgets.opacity;
+    let field = Spot {
+        x: field_spot.x + state.shake() * 14.0 * field_unit,
+        ..field_spot
     };
-    let (field_width, field_height) = (layout.input_width, layout.input_height);
+    let is_error = matches!(state.message(), Some(m) if m.kind == MessageKind::Error);
+    let border = if is_error {
+        input.error_color.resolve(colors)
+    } else {
+        input
+            .border_color
+            .resolve(colors)
+            .mix(input.active_color.resolve(colors), state.typing_energy())
+    };
     rects.push(RectShape {
-        x: field_x - field_width / 2.0 * unit,
-        y: field_y - field_height / 2.0 * unit,
-        width: field_width * unit,
-        height: field_height * unit,
-        radius: layout.input_radius * unit,
-        fill: theme.field,
-        border_width: 2.0 * unit,
-        border,
+        x: field.x - field_width / 2.0,
+        y: field.y - field_height / 2.0,
+        width: field_width,
+        height: field_height,
+        radius: input.radius * field_unit,
+        fill: input.fill.resolve(colors).fade(field_opacity),
+        border_width: input.border_width * field_unit,
+        border: border.fade(field_opacity),
     });
 
+    let field_style = |color| TextStyle {
+        visible: true,
+        anchor: input.anchor,
+        offset: input.offset,
+        scale: input.scale,
+        opacity: input.opacity,
+        font: &input.font,
+        size: input.size,
+        weight: input.weight,
+        color,
+    };
     match state.visible_input() {
-        Some(input) if !input.is_empty() => {
+        Some(typed) if !typed.is_empty() => {
             // Keep the end in view, where the typing happens.
-            let visible = (field_width / CHAR_WIDTH) as usize;
-            let skip = input.chars().count().saturating_sub(visible);
-            let tail = input.chars().skip(skip).collect();
-            text(tail, field_x, field_y, 20.0, 400, theme.text);
+            let visible = (input.width / (input.size * CHAR_WIDTH)) as usize;
+            let skip = typed.chars().count().saturating_sub(visible);
+            let tail = typed.chars().skip(skip).collect();
+            let style = field_style(input.text_color);
+            text(tail, &style, field, input.text_color.resolve(colors));
         }
         None if state.input_len() > 0 => {
-            let max = ((field_width - field_height).max(DOT_SPACING) / DOT_SPACING) as usize;
+            let room = input.width - input.height.max(2.0 * input.dot_size);
+            let max = (room / input.dot_spacing).max(1.0) as usize;
             let count = state.input_len().min(max);
-            let indicator = theme.typing_indicator;
             let arrival = state.entrance();
-            let first = field_x - (count - 1) as f32 * DOT_SPACING / 2.0 * unit;
+            let spacing = input.dot_spacing * field_unit;
+            let first = field.x - (count - 1) as f32 * spacing / 2.0;
+            let color = input.dot_color.resolve(colors).fade(field_opacity);
             rects.extend((0..count).map(|i| {
                 let is_new = i == count - 1;
-                let (mut size, mut y, mut fill) = (DOT_SIZE * unit, field_y, theme.text);
-                match indicator {
+                let (mut size, mut y, mut fill) = (input.dot_size * field_unit, field.y, color);
+                match input.typing_indicator {
                     TypingIndicator::Pop if is_new => size *= arrival.max(0.0),
                     TypingIndicator::Drop if is_new => {
-                        y -= (1.0 - arrival) * 16.0 * unit;
+                        y -= (1.0 - arrival) * 16.0 * field_unit;
                         fill = fill.fade(arrival);
                     }
-                    TypingIndicator::Pulse => size += 4.0 * state.typing_energy() * unit,
+                    TypingIndicator::Pulse => size *= 1.0 + 0.4 * state.typing_energy(),
                     _ => {}
                 }
                 RectShape {
-                    x: first + i as f32 * DOT_SPACING * unit - size / 2.0,
+                    x: first + i as f32 * spacing - size / 2.0,
                     y: y - size / 2.0,
                     width: size,
                     height: size,
@@ -148,37 +235,43 @@ pub fn build_scene(
                 }
             }));
         }
-        _ => text(placeholder(state), field_x, field_y, 20.0, 400, theme.muted),
+        _ => {
+            let color = input.placeholder_color;
+            let style = field_style(color);
+            text(placeholder(state), &style, field, color.resolve(colors));
+        }
     }
 
-    let mut line_y = field_y + field_height * 0.5 * unit + 32.0 * gap;
+    let style = widgets.message.style();
+    let mut spot = place(&style);
     if let Some(message) = state.message() {
-        let color = if is_error { theme.error } else { theme.text };
-        text(message.text.clone(), center, line_y, 18.0, 400, color);
-        line_y += 30.0 * gap.max(unit * 0.8);
+        let color = if is_error {
+            widgets.message.error_color
+        } else {
+            style.color
+        };
+        text(message.text.clone(), &style, spot, color.resolve(colors));
+        // Away from the edge the widget is anchored to.
+        let is_at_bottom = matches!(style.anchor.on_screen(), Some((_, 1.0)));
+        let line = style.size * style.scale * 1.65 * unit;
+        spot.y += if is_at_bottom { -line } else { line };
     }
     if state.caps_lock() {
-        text(
-            "Caps Lock is on".into(),
-            center,
-            line_y,
-            16.0,
-            400,
-            theme.muted,
-        );
+        let color = widgets.message.caps_lock_color.resolve(colors);
+        text("Caps Lock is on".into(), &style, spot, color);
     }
 
     let mut icons = Vec::new();
-    if let Some((highlight, gear)) = menu.draw_gear(&config.settings, theme, (width, height)) {
+    if let Some((highlight, gear)) = menu.draw_gear(config, (width, height)) {
         rects.push(highlight);
         icons.push(gear);
     }
     let overlay = shows_popover
-        .then(|| menu.draw_popover(&config.settings, theme, (width, height)))
+        .then(|| menu.draw_popover(config, (width, height)))
         .flatten();
 
     Scene {
-        background: theme.background,
+        background: colors.background,
         backdrop,
         rects,
         icons,
@@ -226,10 +319,14 @@ mod tests {
     }
 
     fn scene(state: &UiState, width: u32, height: u32) -> Scene {
+        scene_with(state, "", width, height)
+    }
+
+    fn scene_with(state: &UiState, config: &str, width: u32, height: u32) -> Scene {
         build_scene(
             state,
             (&Menu::new(Vec::new()), true),
-            &Config::default(),
+            &Config::parse(config, None).unwrap(),
             &clock(),
             BackdropInputs::default(),
             width,
@@ -266,5 +363,64 @@ mod tests {
     fn visible_answers_are_shown() {
         let scene = scene(&state_with_input(PromptKind::Visible, "123456"), 1920, 1080);
         assert!(scene.texts.iter().any(|t| t.text == "123456"));
+    }
+
+    fn find<'a>(scene: &'a Scene, text: &str) -> &'a TextRun {
+        scene.texts.iter().find(|t| t.text == text).unwrap()
+    }
+
+    #[test]
+    fn anchors_put_the_matching_point_there() {
+        let state = state_with_input(PromptKind::Secret, "");
+        for (anchor, x, y, align) in [
+            ("top-left", 10.0, 70.0, TextAlign::Left),
+            ("center", 970.0, 560.0, TextAlign::Center),
+            ("bottom-right", 1930.0, 1050.0, TextAlign::Right),
+        ] {
+            let config =
+                format!("[widgets.clock]\nanchor = \"{anchor}\"\noffset = [10, 20]\nsize = 100");
+            let scene = scene_with(&state, &config, 1920, 1080);
+            let clock = find(&scene, "12:34");
+            assert_eq!((clock.x, clock.y, clock.align), (x, y, align), "{anchor}");
+        }
+        let config = "[widgets.input]\nanchor = \"bottom-right\"\noffset = [-10, -10]";
+        let field = scene_with(&state, config, 1920, 1080).rects[0];
+        assert_eq!(field.x + field.width, 1910.0);
+        assert_eq!(field.y + field.height, 1070.0);
+    }
+
+    #[test]
+    fn attached_widgets_move_and_scale_along() {
+        let state = state_with_input(PromptKind::Secret, "");
+        let distance = |config: &str| {
+            let scene = scene_with(&state, config, 1920, 1080);
+            let field = scene.rects[0];
+            let name = find(&scene, "ann");
+            assert_eq!(name.x, field.x + field.width / 2.0);
+            field.y + field.height / 2.0 - name.y
+        };
+        assert_eq!(distance(""), 58.0);
+        assert_eq!(
+            distance("[widgets.input]\nanchor = \"top\"\nscale = 2"),
+            116.0
+        );
+        assert_eq!(distance("[widgets]\nscale = 0.5"), 29.0);
+    }
+
+    #[test]
+    fn applies_the_look_of_each_widget() {
+        let state = state_with_input(PromptKind::Secret, "");
+        let config = "[colors]\naccent = \"#ff0000\"\n[widgets]\nfont = \"A\"\nopacity = 0.5\n\
+            [widgets.clock]\ncolor = \"accent\"\nopacity = 0.5\nscale = 2\nsize = 50\nweight = 200\n\
+            [widgets.username]\nfont = \"B\"\n[widgets.input]\nopacity = 0";
+        let scene = scene_with(&state, config, 1920, 1080);
+        let clock = find(&scene, "12:34");
+        assert_eq!(clock.color, Color::rgb8(255, 0, 0).fade(0.25));
+        assert_eq!((clock.size, clock.weight), (100.0, 200));
+        assert_eq!(clock.family, "A");
+        assert_eq!(find(&scene, "ann").family, "B");
+        assert_eq!(scene.rects[0].fill.a, 0.0);
+        let hidden = scene_with(&state, "[widgets.clock]\nvisible = false", 1920, 1080);
+        assert!(hidden.texts.iter().all(|t| t.text != "12:34"));
     }
 }

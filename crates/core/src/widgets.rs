@@ -1,0 +1,330 @@
+//! Appearance and placement of everything on screen.
+//!
+//! Lengths are pixels on a 1080 pixel high output and scale with the real one.
+
+use serde::Deserialize;
+
+use crate::{clock, colors::ColorRef};
+
+/// Where a widget is placed. Its own matching point is put there: `top-left` aligns the top left
+/// corner of the widget with that of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Anchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+    /// The middle of the clock; moves and scales along with it.
+    Clock,
+    /// The middle of the input field; moves and scales along with it.
+    Input,
+}
+
+impl Anchor {
+    /// Fractions of the screen, or `None` for another widget.
+    pub fn on_screen(self) -> Option<(f32, f32)> {
+        Some(match self {
+            Self::TopLeft => (0.0, 0.0),
+            Self::Top => (0.5, 0.0),
+            Self::TopRight => (1.0, 0.0),
+            Self::Left => (0.0, 0.5),
+            Self::Center => (0.5, 0.5),
+            Self::Right => (1.0, 0.5),
+            Self::BottomLeft => (0.0, 1.0),
+            Self::Bottom => (0.5, 1.0),
+            Self::BottomRight => (1.0, 1.0),
+            Self::Clock | Self::Input => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+/// How the dots react to a keystroke.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypingIndicator {
+    None,
+    /// The new dot grows with a small bounce.
+    #[default]
+    Pop,
+    /// The new dot drops into place.
+    Drop,
+    /// All dots swell.
+    Pulse,
+}
+
+fn color(text: &str) -> ColorRef {
+    ColorRef::parse(text).expect("the default colours are valid")
+}
+
+macro_rules! config {
+    ($(#[$meta:meta])* $name:ident {
+        $($(#[$field_meta:meta])* $field:ident: $type:ty = $default:expr,)*
+    }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            $($(#[$field_meta])* pub $field: $type,)*
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self { $($field: $default,)* }
+            }
+        }
+    };
+}
+
+/// What all text widgets have in common.
+#[derive(Debug, Clone, Copy)]
+pub struct TextStyle<'a> {
+    pub visible: bool,
+    pub anchor: Anchor,
+    pub offset: [f32; 2],
+    pub scale: f32,
+    pub opacity: f32,
+    pub font: &'a str,
+    pub size: f32,
+    pub weight: u16,
+    pub color: ColorRef,
+}
+
+macro_rules! text_widget {
+    ($(#[$meta:meta])* $name:ident {
+        anchor = $anchor:expr, offset = $offset:expr, size = $size:expr, weight = $weight:expr,
+        color = $color:expr,
+        $($(#[$field_meta:meta])* $field:ident: $type:ty = $default:expr,)*
+    }) => {
+        config! {
+            $(#[$meta])*
+            $name {
+                visible: bool = true,
+                anchor: Anchor = $anchor,
+                /// Right and down from the anchor.
+                offset: [f32; 2] = $offset,
+                scale: f32 = 1.0,
+                opacity: f32 = 1.0,
+                /// Empty for `widgets.font`.
+                font: String = String::new(),
+                size: f32 = $size,
+                weight: u16 = $weight,
+                color: ColorRef = color($color),
+                $($(#[$field_meta])* $field: $type = $default,)*
+            }
+        }
+
+        impl $name {
+            pub fn style(&self) -> TextStyle<'_> {
+                TextStyle {
+                    visible: self.visible,
+                    anchor: self.anchor,
+                    offset: self.offset,
+                    scale: self.scale,
+                    opacity: self.opacity,
+                    font: &self.font,
+                    size: self.size,
+                    weight: self.weight,
+                    color: self.color,
+                }
+            }
+        }
+    };
+}
+
+text_widget! {
+    Clock {
+        anchor = Anchor::Center, offset = [0.0, -173.0], size = 128.0, weight = 600,
+        color = "text",
+        /// strftime format.
+        format: String = "%H:%M".into(),
+    }
+}
+
+text_widget! {
+    Date {
+        anchor = Anchor::Clock, offset = [0.0, 96.0], size = 26.0, weight = 400,
+        color = "muted",
+        /// strftime format.
+        format: String = "%A, %-d %B".into(),
+    }
+}
+
+text_widget! {
+    Username {
+        anchor = Anchor::Input, offset = [0.0, -58.0], size = 22.0, weight = 500,
+        color = "text",
+    }
+}
+
+text_widget! {
+    /// Errors, notices and the Caps Lock warning.
+    Message {
+        anchor = Anchor::Input, offset = [0.0, 60.0], size = 18.0, weight = 400,
+        color = "text",
+        error_color: ColorRef = color("error"),
+        caps_lock_color: ColorRef = color("muted"),
+    }
+}
+
+config! {
+    /// The password field.
+    Input {
+        anchor: Anchor = Anchor::Center,
+        /// Right and down from the anchor.
+        offset: [f32; 2] = [0.0, 130.0],
+        scale: f32 = 1.0,
+        opacity: f32 = 1.0,
+        width: f32 = 340.0,
+        height: f32 = 56.0,
+        /// Half the height makes a pill.
+        radius: f32 = 28.0,
+        fill: ColorRef = color("field"),
+        border_width: f32 = 2.0,
+        border_color: ColorRef = color("muted/35"),
+        /// While typing.
+        active_color: ColorRef = color("accent"),
+        /// After a wrong password.
+        error_color: ColorRef = color("error"),
+        /// Empty for `widgets.font`.
+        font: String = String::new(),
+        size: f32 = 20.0,
+        weight: u16 = 400,
+        /// Visible answers, such as the username.
+        text_color: ColorRef = color("text"),
+        placeholder_color: ColorRef = color("muted"),
+        dot_color: ColorRef = color("text"),
+        dot_size: f32 = 10.0,
+        /// Between the centres of two dots.
+        dot_spacing: f32 = 20.0,
+        typing_indicator: TypingIndicator = TypingIndicator::default(),
+    }
+}
+
+config! {
+    /// The gear and its popover.
+    Settings {
+        /// Hides only the gear; `Ctrl+,` still works.
+        visible: bool = true,
+        anchor: Corner = Corner::default(),
+        /// Distance from both screen edges.
+        margin: f32 = 32.0,
+        /// Scales the popover too.
+        scale: f32 = 1.0,
+        /// Of the gear alone.
+        opacity: f32 = 1.0,
+        size: f32 = 26.0,
+        color: ColorRef = color("muted"),
+        /// While the popover is open or the pointer is on the gear.
+        active_color: ColorRef = color("text"),
+        /// Of the popover; empty for `widgets.font`.
+        font: String = String::new(),
+        /// Corner radius of the popover.
+        radius: f32 = 18.0,
+    }
+}
+
+config! {
+    Widgets {
+        /// Family of every widget without its own.
+        font: String = "sans-serif".into(),
+        /// Applies on top of each widget's own, and to the offsets.
+        scale: f32 = 1.0,
+        /// Applies on top of each widget's own.
+        opacity: f32 = 1.0,
+        clock: Clock = Clock::default(),
+        date: Date = Date::default(),
+        username: Username = Username::default(),
+        input: Input = Input::default(),
+        message: Message = Message::default(),
+        settings: Settings = Settings::default(),
+    }
+}
+
+impl Widgets {
+    pub fn font<'a>(&'a self, own: &'a str) -> &'a str {
+        if own.is_empty() { &self.font } else { own }
+    }
+
+    /// Returns what is wrong.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        for (name, format) in [("clock", &self.clock.format), ("date", &self.date.format)] {
+            if !clock::is_valid_format(format) {
+                return Err(format!(
+                    "widgets.{name}.format: `{format}` is not a valid time format"
+                ));
+            }
+        }
+        for (name, anchor) in [("clock", self.clock.anchor), ("input", self.input.anchor)] {
+            if anchor.on_screen().is_none() {
+                return Err(format!(
+                    "widgets.{name}.anchor must be a place on the screen, not a widget"
+                ));
+            }
+        }
+        let (input, settings) = (&self.input, &self.settings);
+        let texts = [
+            ("clock", self.clock.style()),
+            ("date", self.date.style()),
+            ("username", self.username.style()),
+            ("message", self.message.style()),
+        ];
+        let mut limits = vec![
+            ("scale".to_owned(), self.scale, 0.1, 10.0),
+            ("opacity".to_owned(), self.opacity, 0.0, 1.0),
+        ];
+        for (name, text) in texts {
+            limits.extend([
+                (format!("{name}.offset"), text.offset[0], -1e4, 1e4),
+                (format!("{name}.offset"), text.offset[1], -1e4, 1e4),
+                (format!("{name}.scale"), text.scale, 0.1, 10.0),
+                (format!("{name}.opacity"), text.opacity, 0.0, 1.0),
+                (format!("{name}.size"), text.size, 1.0, 600.0),
+                (format!("{name}.weight"), text.weight.into(), 100.0, 900.0),
+            ]);
+        }
+        limits.extend(
+            [
+                ("input.offset", input.offset[0], -1e4, 1e4),
+                ("input.offset", input.offset[1], -1e4, 1e4),
+                ("input.scale", input.scale, 0.1, 10.0),
+                ("input.opacity", input.opacity, 0.0, 1.0),
+                ("input.width", input.width, 100.0, 2000.0),
+                ("input.height", input.height, 24.0, 400.0),
+                ("input.radius", input.radius, 0.0, 200.0),
+                ("input.border_width", input.border_width, 0.0, 50.0),
+                ("input.size", input.size, 1.0, 200.0),
+                ("input.weight", input.weight.into(), 100.0, 900.0),
+                ("input.dot_size", input.dot_size, 1.0, 100.0),
+                ("input.dot_spacing", input.dot_spacing, 1.0, 200.0),
+                ("settings.margin", settings.margin, 0.0, 400.0),
+                ("settings.scale", settings.scale, 0.1, 10.0),
+                ("settings.opacity", settings.opacity, 0.0, 1.0),
+                ("settings.size", settings.size, 12.0, 100.0),
+                ("settings.radius", settings.radius, 0.0, 100.0),
+            ]
+            .map(|(name, value, min, max)| (name.to_owned(), value, min, max)),
+        );
+        for (name, value, min, max) in limits {
+            if !(min..=max).contains(&value) {
+                return Err(format!("widgets.{name} must be between {min} and {max}"));
+            }
+        }
+        Ok(())
+    }
+}

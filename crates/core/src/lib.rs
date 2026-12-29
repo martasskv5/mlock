@@ -5,6 +5,7 @@ pub mod animation;
 pub mod auth;
 pub mod capabilities;
 pub mod clock;
+pub mod colors;
 pub mod config;
 pub mod layout;
 pub mod menu;
@@ -13,6 +14,7 @@ pub mod secret;
 pub mod sessions;
 pub mod spring;
 pub mod state;
+pub mod widgets;
 
 pub use animation::Animation;
 pub use auth::{AuthStep, MessageKind, PromptKind};

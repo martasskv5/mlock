@@ -1,7 +1,7 @@
 # mlock
 
 A Wayland lockscreen (`ext-session-lock-v1`) and `greetd` greeter in one binary, drawn by one Vulkan
-renderer and styled by one file, `/etc/mlock/config.toml`.
+renderer and styled by the same files in `/etc/mlock`.
 
 ## Try it safely
 
@@ -23,7 +23,7 @@ invisible niri, which needs `weston`) that has no access to your session.
 cargo build --release
 sudo install -Dm755 target/release/mlock /usr/local/bin/mlock
 sudo install -Dm644 dist/pam.d/mlock /etc/pam.d/mlock
-sudo install -Dm644 dist/config.toml /etc/mlock/config.toml
+sudo install -Dm644 -t /etc/mlock dist/config.toml dist/colors.toml dist/widgets.toml
 sudo install -Dm644 dist/tmpfiles.d/mlock.conf /etc/tmpfiles.d/mlock.conf
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/mlock.conf
 ```
@@ -101,21 +101,44 @@ To go back, from any TTY or SSH:
 sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && sudo reboot
 ```
 
-## Theme and layout
+## Configuration
 
-[dist/config.toml](dist/config.toml) lists every option with its default. `[theme]` sets the colours,
-the font, the clock and date formats and how the password dots react to typing. `[layout]` sets
-sizes, positions and spacing, `[settings]` the corner and margin of the gear.
+| File | Contents |
+| --- | --- |
+| [config.toml](dist/config.toml) | The master file: which other files to include, the background, the lockscreen and the greeter |
+| [colors.toml](dist/colors.toml) | The palette |
+| [widgets.toml](dist/widgets.toml) | Place, scale, opacity, font, size, weight and colours of the clock, date, username, input field, message and settings gear |
+
+They list every option with its default. The split is only a convention: `include` in the master file
+names the others, any section may be in any file, and the master file wins. A misspelled option makes
+the preview fail with the line number; the lockscreen and the greeter leave that file out, log the
+mistake and use the rest.
+
+A big clock in the top left corner with the date below it, for example:
+
+```toml
+[widgets.clock]
+anchor = "top-left"
+offset = [60, 50]
+size = 180
+weight = 200
+color = "accent/80"
+
+[widgets.date]
+offset = [8, 130]
+font = "Noto Serif"
+```
 
 - `/etc/mlock/config.toml` is for the greeter and the lockscreen.
-- `~/.config/mlock/config.toml` is for the lockscreen and overrides single keys of the other file, so
-  it may contain only what you change. A symlink into a dotfiles repository is fine.
+- `~/.config/mlock/config.toml` is for the lockscreen and overrides single keys of the other one, so
+  it and the files it includes may contain only what you change. Symlinks into a dotfiles repository
+  are fine; if you link single files instead of the directory, link the included ones too.
 
 The greeter runs as another user before you log in and cannot read your home directory, so a symlink
-from `/etc` does not work either. To give it your theme, copy the file after changing it:
+from `/etc` does not work either. To give it your look, copy the files after changing them:
 
 ```sh
-sudo install -Dm644 ~/.config/mlock/config.toml /etc/mlock/config.toml
+sudo install -Dm644 -t /etc/mlock ~/.config/mlock/*.toml
 ```
 
 A path starting with `~/` works in your lockscreen but not in the greeter, which then shows a plain
@@ -157,18 +180,18 @@ shown:
   `position` is the pixel and the result an sRGB colour. Test your shaders in the preview: an
   invalid one is skipped, but one that hangs the GPU hangs the lockscreen.
 
-3. `theme.background`: the plain colour.
+3. `colors.background`: the plain colour.
 
 If `~/.config/mlock/config.toml` sets `image` or `shader`, both of `/etc/mlock/config.toml` are ignored.
 If something cannot be loaded, the screen says so and shows the next one.
 
-`dim` fades either one towards `theme.background`. After its fade-in a wallpaper is redrawn
+`dim` fades either one towards `colors.background`. After its fade-in a wallpaper is redrawn
 only when the UI changes. A shader redraws every frame, and freezes after `pause_after` seconds without input or
 while the monitor is off.
 
-## Layout
+## Source
 
-- `crates/core`: config, UI state machine, layout, springs, secret buffer
+- `crates/core`: config, widgets, UI state machine, layout, springs, secret buffer
 - `crates/render`: the wgpu (Vulkan) renderer
 - `crates/auth`: `AuthBackend` with the PAM and greetd implementations
 - `crates/app`: CLI, Wayland client, preview

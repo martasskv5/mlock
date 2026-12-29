@@ -8,139 +8,23 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{clock, scene::Color};
+use crate::{colors::Colors, widgets::Widgets};
 
 pub const CONFIG_PATH: &str = "/etc/mlock/config.toml";
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub theme: Theme,
-    pub layout: LayoutConfig,
+    /// More files, relative to the one that names them, which overrides them. Empty after loading.
+    pub include: Vec<PathBuf>,
     pub background: BackgroundConfig,
-    pub settings: SettingsConfig,
+    pub colors: Colors,
+    pub widgets: Widgets,
     pub lock: LockConfig,
     pub greeter: GreeterConfig,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Theme {
-    pub background: Color,
-    pub text: Color,
-    pub muted: Color,
-    pub field: Color,
-    pub accent: Color,
-    pub error: Color,
-    /// Tint of the settings popover; its alpha is the strength of the tint.
-    pub panel: Color,
-    pub font_family: String,
-    /// strftime format of the large clock.
-    pub clock_format: String,
-    /// strftime format of the line below it; empty hides the line.
-    pub date_format: String,
-    pub typing_indicator: TypingIndicator,
-}
-
-/// How the dots react to a keystroke.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TypingIndicator {
-    None,
-    /// The new dot grows with a small bounce.
-    #[default]
-    Pop,
-    /// The new dot drops into place.
-    Drop,
-    /// All dots swell.
-    Pulse,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self {
-            background: Color::rgb8(0x11, 0x11, 0x1b),
-            text: Color::rgb8(0xcd, 0xd6, 0xf4),
-            muted: Color::rgb8(0x93, 0x99, 0xb2),
-            field: Color::rgb8(0x1e, 0x1e, 0x2e),
-            accent: Color::rgb8(0x89, 0xb4, 0xfa),
-            error: Color::rgb8(0xf3, 0x8b, 0xa8),
-            panel: Color {
-                a: 0.6,
-                ..Color::rgb8(0x1e, 0x1e, 0x2e)
-            },
-            font_family: "sans-serif".into(),
-            clock_format: "%H:%M".into(),
-            date_format: "%A, %-d %B".into(),
-            typing_indicator: TypingIndicator::default(),
-        }
-    }
-}
-
-/// Lengths are pixels on a 1080 pixel high output and scale with the real one.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LayoutConfig {
-    /// Height of the clock's centre as a fraction of the output, `0.0` at the top.
-    pub clock_position: f32,
-    /// The same for the input field.
-    pub input_position: f32,
-    pub clock_size: f32,
-    pub date_size: f32,
-    pub input_width: f32,
-    pub input_height: f32,
-    /// Corner radius of the input field; half its height makes a pill.
-    pub input_radius: f32,
-    /// Scales the gaps between the lines of text and the input field.
-    pub spacing: f32,
-}
-
-impl Default for LayoutConfig {
-    fn default() -> Self {
-        Self {
-            clock_position: 0.34,
-            input_position: 0.62,
-            clock_size: 128.0,
-            date_size: 26.0,
-            input_width: 340.0,
-            input_height: 56.0,
-            input_radius: 28.0,
-            spacing: 1.0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    #[default]
-    BottomRight,
-}
-
-/// The settings gear.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SettingsConfig {
-    pub position: Corner,
-    /// Distance from both screen edges, in the pixels of [`LayoutConfig`].
-    pub margin: f32,
-    pub icon_size: f32,
-}
-
-impl Default for SettingsConfig {
-    fn default() -> Self {
-        Self {
-            position: Corner::default(),
-            margin: 32.0,
-            icon_size: 26.0,
-        }
-    }
-}
-
-/// The first that is set and can be loaded is shown: `image`, `shader`, `theme.background`.
+/// The first that is set and can be loaded is shown: `image`, `shader`, `colors.background`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundConfig {
@@ -148,7 +32,7 @@ pub struct BackgroundConfig {
     pub image: PathBuf,
     /// Blur radius of the wallpaper in pixels at 1080p; `0` keeps it sharp.
     pub blur: f32,
-    /// Fades the wallpaper or shader towards `theme.background`, `0.0..=1.0`.
+    /// Fades the wallpaper or shader towards `colors.background`, `0.0..=1.0`.
     pub dim: f32,
     /// A built-in shader name, or the absolute path of a `.wgsl` file; empty for none.
     pub shader: String,
@@ -256,6 +140,8 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error("invalid config: {0}")]
     Invalid(String),
+    #[error("included files cannot include others")]
+    NestedInclude,
     #[error("{}: {error}", path.display())]
     File {
         path: PathBuf,
@@ -265,33 +151,44 @@ pub enum ConfigError {
 
 impl Config {
     /// Loads `paths` on top of each other: a later file overrides single keys of the earlier ones.
-    /// Missing files are skipped. `~/` in the paths they contain means `home`.
-    pub fn load(paths: &[&Path], home: Option<&Path>) -> Result<Self, ConfigError> {
+    /// Missing files are skipped, unless another file includes them. `~/` in the paths they contain
+    /// means `home`.
+    ///
+    /// A file with a mistake is left out and reported, so that the rest still counts.
+    pub fn load(paths: &[&Path], home: Option<&Path>) -> (Self, Vec<ConfigError>) {
         let mut merged = toml::Table::new();
+        let mut errors = Vec::new();
         for path in paths {
-            let in_file = |error| ConfigError::File {
-                path: path.to_path_buf(),
-                error: Box::new(error),
+            let (own, include) = match read_layer(path, home) {
+                Ok(layer) => layer,
+                Err(ConfigError::Read(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    errors.push(error.in_file(path));
+                    continue;
+                }
             };
-            let text = match std::fs::read_to_string(path) {
-                Ok(text) => text,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(in_file(e.into())),
-            };
-            // On its own first, because only this reports the line of a mistake.
-            Self::parse(&text, home).map_err(in_file)?;
-            let over: toml::Table = toml::from_str(&text)?;
-            // They are one choice: a shader must not lose to the wallpaper of an earlier file.
-            let sets = |key| over.get("background").and_then(|b| b.get(key)).is_some();
-            if (sets("image") || sets("shader"))
-                && let Some(toml::Value::Table(background)) = merged.get_mut("background")
-            {
-                background.remove("image");
-                background.remove("shader");
+            let dir = path.parent().unwrap_or(Path::new(""));
+            for path in include {
+                let path = dir.join(expand_home(&path, home));
+                match read_layer(&path, home) {
+                    Ok((_, nested)) if !nested.is_empty() => {
+                        errors.push(ConfigError::NestedInclude.in_file(&path));
+                    }
+                    Ok((layer, _)) => merge_layer(&mut merged, layer),
+                    Err(error) => errors.push(error.in_file(&path)),
+                }
             }
-            merge(&mut merged, over);
+            merge_layer(&mut merged, own);
         }
-        Self::finish(merged.try_into()?, home)
+        let config = merged
+            .try_into()
+            .map_err(ConfigError::from)
+            .and_then(|config| Self::finish(config, home))
+            .unwrap_or_else(|error| {
+                errors.push(error);
+                Self::default()
+            });
+        (config, errors)
     }
 
     pub fn parse(text: &str, home: Option<&Path>) -> Result<Self, ConfigError> {
@@ -301,9 +198,7 @@ impl Config {
     fn finish(mut self, home: Option<&Path>) -> Result<Self, ConfigError> {
         if let Some(home) = home {
             let background = &mut self.background;
-            if let Ok(rest) = background.image.strip_prefix("~") {
-                background.image = home.join(rest);
-            }
+            background.image = expand_home(&background.image, Some(home));
             if let Some(rest) = background.shader.strip_prefix("~/") {
                 background.shader = home.join(rest).to_string_lossy().into_owned();
             }
@@ -314,29 +209,7 @@ impl Config {
 
     fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |message: String| Err(ConfigError::Invalid(message));
-        for format in [&self.theme.clock_format, &self.theme.date_format] {
-            if !clock::is_valid_format(format) {
-                return invalid(format!("`{format}` is not a valid time format"));
-            }
-        }
-        let layout = &self.layout;
-        let settings = &self.settings;
-        for (name, value, min, max) in [
-            ("layout.clock_position", layout.clock_position, 0.0, 1.0),
-            ("layout.input_position", layout.input_position, 0.0, 1.0),
-            ("layout.clock_size", layout.clock_size, 1.0, 600.0),
-            ("layout.date_size", layout.date_size, 1.0, 200.0),
-            ("layout.input_width", layout.input_width, 100.0, 1000.0),
-            ("layout.input_height", layout.input_height, 24.0, 200.0),
-            ("layout.input_radius", layout.input_radius, 0.0, 100.0),
-            ("layout.spacing", layout.spacing, 0.0, 5.0),
-            ("settings.margin", settings.margin, 0.0, 400.0),
-            ("settings.icon_size", settings.icon_size, 12.0, 100.0),
-        ] {
-            if !(min..=max).contains(&value) {
-                return invalid(format!("{name} must be between {min} and {max}"));
-            }
-        }
+        self.widgets.validate().map_err(ConfigError::Invalid)?;
         let background = &self.background;
         if !(0.0..=200.0).contains(&background.blur) {
             return invalid("background.blur must be between 0 and 200".into());
@@ -359,6 +232,47 @@ impl Config {
     }
 }
 
+impl ConfigError {
+    fn in_file(self, path: &Path) -> Self {
+        Self::File {
+            path: path.into(),
+            error: Box::new(self),
+        }
+    }
+}
+
+/// Returns the content without its `include` and that separately.
+fn read_layer(
+    path: &Path,
+    home: Option<&Path>,
+) -> Result<(toml::Table, Vec<PathBuf>), ConfigError> {
+    let text = std::fs::read_to_string(path)?;
+    // As a whole first, because only this reports the line of a mistake.
+    let include = Config::parse(&text, home)?.include;
+    let mut table: toml::Table = toml::from_str(&text)?;
+    table.remove("include");
+    Ok((table, include))
+}
+
+fn expand_home(path: &Path, home: Option<&Path>) -> PathBuf {
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.into(),
+    }
+}
+
+fn merge_layer(merged: &mut toml::Table, over: toml::Table) {
+    // They are one choice: a shader must not lose to the wallpaper of an earlier file.
+    let sets = |key| over.get("background").and_then(|b| b.get(key)).is_some();
+    if (sets("image") || sets("shader"))
+        && let Some(toml::Value::Table(background)) = merged.get_mut("background")
+    {
+        background.remove("image");
+        background.remove("shader");
+    }
+    merge(merged, over);
+}
+
 fn merge(base: &mut toml::Table, over: toml::Table) {
     for (key, value) in over {
         match (base.get_mut(&key), value) {
@@ -373,41 +287,131 @@ fn merge(base: &mut toml::Table, over: toml::Table) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        scene::Color,
+        widgets::{Anchor, Corner},
+    };
+
+    /// Writes `files` into a directory.
+    fn write(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        dir
+    }
+
+    fn load(files: &[(&str, &str)], paths: &[&str]) -> (Config, Vec<String>) {
+        let dir = write(files);
+        let paths: Vec<_> = paths.iter().map(|name| dir.path().join(name)).collect();
+        let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+        let (config, errors) = Config::load(&paths, None);
+        (config, errors.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn missing_files_and_empty_text_use_defaults() {
+        assert_eq!(load(&[], &["nothing"]), (Config::default(), vec![]));
+        assert_eq!(Config::parse("", None).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn shipped_files_match_the_defaults() {
+        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist"));
+        let (config, errors) = Config::load(&[&dir.join("config.toml")], None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn shipped_files_name_every_option() {
+        let count = |text: &str| {
+            let table: toml::Table = toml::from_str(text).unwrap();
+            table["widgets"].as_table().unwrap().clone()
+        };
+        let shipped = count(include_str!("../../../dist/widgets.toml"));
+        for (name, options) in [
+            ("clock", 10),
+            ("date", 10),
+            ("username", 9),
+            ("message", 11),
+            ("input", 21),
+            ("settings", 10),
+        ] {
+            assert_eq!(shipped[name].as_table().unwrap().len(), options, "{name}");
+        }
+    }
 
     #[test]
     fn a_later_file_overrides_single_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let [system, user, missing] = ["system", "user", "missing"].map(|n| dir.path().join(n));
-        std::fs::write(
-            &system,
-            "[theme]\naccent = \"#ffffff\"\nclock_format = \"%H\"\n[lock]\npower_actions = [\"reboot\"]",
-        )
-        .unwrap();
-        std::fs::write(&user, "[theme]\nclock_format = \"%M\"").unwrap();
-        let config = Config::load(&[&system, &missing, &user], None).unwrap();
-        assert_eq!(config.theme.accent, Color::rgb8(255, 255, 255));
-        assert_eq!(config.theme.clock_format, "%M");
-        assert_eq!(config.theme.text, Theme::default().text);
+        let files = [
+            (
+                "system",
+                "[colors]\naccent = \"#ffffff\"\n[widgets.clock]\nformat = \"%H\"\nsize = 90\n\
+                 [lock]\npower_actions = [\"reboot\"]",
+            ),
+            ("user", "[widgets.clock]\nformat = \"%M\""),
+        ];
+        let (config, errors) = load(&files, &["system", "missing", "user"]);
+        assert!(errors.is_empty());
+        assert_eq!(config.colors.accent, Color::rgb8(255, 255, 255));
+        assert_eq!(config.colors.text, Colors::default().text);
+        assert_eq!(config.widgets.clock.format, "%M");
+        assert_eq!(config.widgets.clock.size, 90.0);
         assert_eq!(config.lock.power_actions, [PowerAction::Reboot]);
+    }
 
-        std::fs::write(&user, "[theme]\nacent = \"#ffffff\"").unwrap();
-        let error = Config::load(&[&system, &user], None).unwrap_err();
-        assert!(error.to_string().starts_with(user.to_str().unwrap()));
-        assert!(error.to_string().contains("line 2"), "{error}");
+    #[test]
+    fn the_master_file_overrides_what_it_includes() {
+        let files = [
+            (
+                "main",
+                "include = [\"colors\", \"widgets\"]\n[colors]\ntext = \"#000000\"",
+            ),
+            (
+                "colors",
+                "[colors]\ntext = \"#ffffff\"\nmuted = \"#ffffff\"",
+            ),
+            ("widgets", "[widgets.clock]\nanchor = \"top-left\""),
+        ];
+        let (config, errors) = load(&files, &["main"]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(config.colors.text, Color::rgb8(0, 0, 0));
+        assert_eq!(config.colors.muted, Color::rgb8(255, 255, 255));
+        assert_eq!(config.widgets.clock.anchor, Anchor::TopLeft);
+    }
+
+    #[test]
+    fn only_the_file_with_a_mistake_is_left_out() {
+        let files = [
+            (
+                "main",
+                "include = [\"colors\", \"widgets\", \"gone\", \"nested\"]\n[background]\ndim = 0.5",
+            ),
+            ("colors", "[colors]\nacent = \"#ffffff\""),
+            ("widgets", "[widgets]\nscale = 2"),
+            ("nested", "include = [\"colors\"]\n[widgets]\nscale = 3"),
+        ];
+        let (config, errors) = load(&files, &["main"]);
+        assert_eq!(config.background.dim, 0.5);
+        assert_eq!(config.widgets.scale, 2.0);
+        assert_eq!(config.colors, Colors::default());
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors[0].contains("/colors: ") && errors[0].contains("line 2"));
+        assert!(errors[1].contains("/gone: "));
+        assert!(errors[2].contains("/nested: "));
     }
 
     #[test]
     fn a_later_shader_beats_an_earlier_wallpaper() {
-        let dir = tempfile::tempdir().unwrap();
-        let [system, user] = ["system", "user"].map(|n| dir.path().join(n));
-        std::fs::write(&system, "[background]\nimage = \"/a.png\"\nblur = 9.0").unwrap();
-        std::fs::write(&user, "[background]\nshader = \"waves\"").unwrap();
-        let background = Config::load(&[&system, &user], None).unwrap().background;
+        let system = ("system", "[background]\nimage = \"/a.png\"\nblur = 9.0");
+        let shader = ("user", "[background]\nshader = \"waves\"");
+        let background = load(&[system, shader], &["system", "user"]).0.background;
         assert!(!background.has_image());
         assert_eq!(background.shader, "waves");
         assert_eq!(background.blur, 9.0);
-        std::fs::write(&user, "[background]\ndim = 0.0").unwrap();
-        let background = Config::load(&[&system, &user], None).unwrap().background;
+        let dim = ("user", "[background]\ndim = 0.0");
+        let background = load(&[system, dim], &["system", "user"]).0.background;
         assert_eq!(background.image, Path::new("/a.png"));
     }
 
@@ -421,50 +425,38 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_and_empty_text_use_defaults() {
-        let path = Path::new("/nonexistent/mlock.toml");
-        assert_eq!(Config::load(&[path], None).unwrap(), Config::default());
-        assert_eq!(Config::parse("", None).unwrap(), Config::default());
-    }
-
-    #[test]
-    fn shipped_example_matches_the_defaults() {
-        let example = include_str!("../../../dist/config.toml");
-        assert_eq!(Config::parse(example, None).unwrap(), Config::default());
-    }
-
-    #[test]
-    fn partial_tables_keep_other_defaults() {
-        let config = Config::parse("[theme]\naccent = \"#ffffff\"", None).unwrap();
-        assert_eq!(config.theme.accent, Color::rgb8(255, 255, 255));
-        assert_eq!(config.theme.text, Theme::default().text);
-    }
-
-    #[test]
     fn parses_the_gear_placement() {
-        let config =
-            Config::parse("[settings]\nposition = \"top-left\"\nmargin = 48", None).unwrap();
-        assert_eq!(config.settings.position, Corner::TopLeft);
-        assert_eq!(config.settings.margin, 48.0);
+        let text = "[widgets.settings]\nanchor = \"top-left\"\nmargin = 48";
+        let settings = Config::parse(text, None).unwrap().widgets.settings;
+        assert_eq!(settings.anchor, Corner::TopLeft);
+        assert_eq!(settings.margin, 48.0);
     }
 
     #[test]
     fn rejects_bad_values() {
         for bad in [
-            "[theme]\naccent = \"blue\"",
-            "[theme]\nclock_format = \"%Q\"",
+            "[colors]\naccent = \"blue\"",
+            "[colors]\nacent = \"#ffffff\"",
+            "[theme]\naccent = \"#ffffff\"",
+            "[widgets.clock]\nformat = \"%Q\"",
+            "[widgets.clock]\nanchor = \"input\"",
+            "[widgets.input]\nanchor = \"clock\"",
+            "[widgets.date]\nanchor = \"middle\"",
+            "[widgets.date]\noffset = [1]",
+            "[widgets.date]\noffset = [nan, 0]",
+            "[widgets.date]\ncolor = \"blue\"",
+            "[widgets.message]\nopacity = 1.5",
+            "[widgets.username]\nweight = 0",
+            "[widgets.input]\ntyping_indicator = \"spin\"",
+            "[widgets.settings]\nanchor = \"center\"",
+            "[widgets.settings]\nmargin = -1",
+            "[widgets]\nscale = 0",
             "[lock]\npam_service = \"../passwd\"",
-            "[greeter]\ncommand = []",
-            "[background]\nkind = \"video\"",
-            "[theme]\ntyping_indicator = \"spin\"",
-            "[settings]\nposition = \"center\"",
-            "[settings]\nmargin = -1",
-            "[layout]\nspacing = nan",
             "[lock]\npower_actions = [\"explode\"]",
+            "[greeter]\ncommand = []",
             "[background]\nblur = -1.0",
             "[background]\ndim = nan",
             "[background]\nimage = \"wall.png\"",
-            "[theme]\nacent = \"#ffffff\"",
         ] {
             assert!(Config::parse(bad, None).is_err(), "{bad}");
         }

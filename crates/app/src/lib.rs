@@ -39,19 +39,14 @@ pub fn start(mode: Mode, config_path: Option<&Path>) -> Result<()> {
         None => iter::once(system).chain(user.as_deref()).collect(),
     };
     let home = absolute_var("HOME");
-    let config = match Config::load(&paths, home.as_deref()) {
-        Ok(config) => config,
-        // A typo in the theme must not leave the session unlocked or the machine without a login.
-        Err(error) if !matches!(mode, Mode::Preview(_)) => {
-            log::error!("{error}; ignoring this configuration");
-            // A mistake in the user's file leaves the system's.
-            match config_path {
-                None => Config::load(&[system], home.as_deref()).unwrap_or_default(),
-                Some(_) => Config::default(),
-            }
+    let (config, errors) = Config::load(&paths, home.as_deref());
+    // A typo must not leave the session unlocked or the machine without a login.
+    for error in errors {
+        if matches!(mode, Mode::Preview(_)) {
+            return Err(error.into());
         }
-        Err(error) => return Err(error.into()),
-    };
+        log::error!("{error}; ignoring this file");
+    }
     let (backend, username): (Box<dyn AuthBackend>, _) = match mode {
         Mode::Lock => (
             Box::new(PamBackend::new(&config.lock.pam_service)?),
