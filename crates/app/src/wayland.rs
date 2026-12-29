@@ -405,6 +405,14 @@ impl App {
 
     // --- Input ---
 
+    /// Only Backspace repeats. A compositor hiccup delays key releases, and repeating text would
+    /// then silently corrupt the password.
+    fn on_repeat(&mut self, event: KeyEvent) {
+        if event.keysym == Keysym::BackSpace {
+            self.on_key(event);
+        }
+    }
+
     fn on_key(&mut self, mut event: KeyEvent) {
         self.advance_animations();
         let text = event.utf8.take();
@@ -644,7 +652,7 @@ impl SeatHandler for App {
                     &seat,
                     None,
                     self.loop_handle.clone(),
-                    Box::new(|app, _, event| app.on_key(event)),
+                    Box::new(|app, _, event| app.on_repeat(event)),
                 );
                 match keyboard {
                     Ok(keyboard) => self.keyboards.push((seat, keyboard)),
@@ -734,7 +742,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        self.on_key(event);
+        self.on_repeat(event);
     }
 
     fn release_key(

@@ -199,11 +199,13 @@ impl Typist {
 
     fn type_line(&mut self, text: &str) -> Result<()> {
         let codes = text.bytes().map(|b| u32::from(b - b'a' + 1)).chain([4]);
-        for code in codes {
+        for (index, code) in codes.enumerate() {
             for state in [KeyState::Pressed, KeyState::Released] {
                 self.keyboard.key(0, code, state.into());
                 self.queue.roundtrip(&mut Client)?;
-                thread::sleep(Duration::from_millis(40));
+                // Hold the first key past the repeat delay: held text must not repeat.
+                let hold = index == 0 && state == KeyState::Pressed;
+                thread::sleep(Duration::from_millis(if hold { 900 } else { 40 }));
             }
         }
         Ok(())
