@@ -158,7 +158,12 @@ pub fn build_scene(
         text(name.to_owned(), &style, place(&style), color);
     }
 
-    let field_opacity = input.opacity * widgets.opacity;
+    let presence = if input.hide_when_empty {
+        state.field_presence()
+    } else {
+        1.0
+    };
+    let field_opacity = input.opacity * presence * widgets.opacity;
     let field = Spot {
         x: field_spot.x + state.shake() * 14.0 * field_unit,
         ..field_spot
@@ -188,7 +193,7 @@ pub fn build_scene(
         anchor: input.anchor,
         offset: input.offset,
         scale: input.scale,
-        opacity: input.opacity,
+        opacity: input.opacity * presence,
         font: &input.font,
         size: input.size,
         weight: input.weight,
@@ -422,5 +427,20 @@ mod tests {
         assert_eq!(scene.rects[0].fill.a, 0.0);
         let hidden = scene_with(&state, "[widgets.clock]\nvisible = false", 1920, 1080);
         assert!(hidden.texts.iter().all(|t| t.text != "12:34"));
+    }
+
+    #[test]
+    fn an_empty_field_can_be_hidden() {
+        let hidden = "[widgets.input]\nhide_when_empty = true";
+        let mut state = state_with_input(PromptKind::Secret, "");
+        let scene = scene_with(&state, hidden, 1920, 1080);
+        assert_eq!((scene.rects[0].fill.a, scene.rects[0].border.a), (0.0, 0.0));
+        assert_eq!(find(&scene, "Password").color.a, 0.0);
+        assert_eq!(find(&scene, "ann").color.a, 1.0);
+        assert!(scene_with(&state, "", 1920, 1080).rects[0].fill.a > 0.0);
+        state.on_key(Key::Text('a'));
+        (0..200).for_each(|_| state.step(0.01));
+        let shown = scene_with(&state, hidden, 1920, 1080);
+        assert_eq!(shown.rects, scene_with(&state, "", 1920, 1080).rects);
     }
 }

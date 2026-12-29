@@ -73,6 +73,10 @@ pub struct UiState {
     typing_energy: Spring,
     /// Entrance of the newest character, from `0.0` to a settled `1.0`.
     entrance: Spring,
+    /// Follows `needs_field`.
+    field_presence: Spring,
+    /// Whether the last attempt failed and nothing was typed since.
+    failed: bool,
     /// Picked while the backend was busy with another user.
     next_user: Option<String>,
 }
@@ -95,9 +99,13 @@ impl UiState {
             shake: Spring::new(0.0, 900.0, 0.25),
             typing_energy: Spring::new(0.0, 120.0, 1.0),
             entrance: Spring::new(1.0, 600.0, 0.5),
+            field_presence: Spring::new(0.0, 400.0, 1.0),
+            failed: false,
             next_user: None,
         };
         let action = state.begin();
+        state.field_presence.target = f32::from(state.needs_field());
+        state.field_presence.value = state.field_presence.target;
         (state, action)
     }
 
@@ -158,6 +166,24 @@ impl UiState {
         self.entrance.value
     }
 
+    /// `1.0` while the input field has something to show, fading to `0.0` while it only waits for a
+    /// password.
+    pub fn field_presence(&self) -> f32 {
+        self.field_presence.value.clamp(0.0, 1.0)
+    }
+
+    fn needs_field(&self) -> bool {
+        let waits_for_password = matches!(
+            self.phase,
+            Phase::Connecting
+                | Phase::Prompt {
+                    kind: PromptKind::Secret,
+                    ..
+                }
+        );
+        !waits_for_password || self.failed || !self.input.is_empty()
+    }
+
     /// Logs in as somebody else. Does nothing if this mode is tied to one user.
     pub fn select_user(&mut self, name: &str) -> Option<Action> {
         if !self.capabilities.can_switch_user
@@ -169,6 +195,7 @@ impl UiState {
         // The password of one user is of no use to another.
         self.input.clear();
         self.message = None;
+        self.failed = false;
         if matches!(self.phase, Phase::Connecting | Phase::Verifying) {
             // The backend still owes an answer, which must not be taken for the new user's.
             self.next_user = Some(name.to_owned());
@@ -196,16 +223,23 @@ impl UiState {
         self.shake.step(dt);
         self.typing_energy.step(dt);
         self.entrance.step(dt);
+        self.field_presence.target = f32::from(self.needs_field());
+        self.field_presence.step(dt);
     }
 
     pub fn is_animating(&self) -> bool {
-        !self.shake.is_settled() || !self.typing_energy.is_settled() || !self.entrance.is_settled()
+        !self.shake.is_settled()
+            || !self.typing_energy.is_settled()
+            || !self.entrance.is_settled()
+            || !self.field_presence.is_settled()
+            || self.field_presence.target != f32::from(self.needs_field())
     }
 
     pub fn on_key(&mut self, key: Key) -> Option<Action> {
         if matches!(self.phase, Phase::Verifying | Phase::Finished) {
             return None;
         }
+        self.failed = false;
         match key {
             Key::Text(c) if c.is_control() => None,
             Key::Text(c) => {
@@ -269,6 +303,7 @@ impl UiState {
                     _ => self.add_message(MessageKind::Error, &message),
                 }
                 self.shake.velocity = 60.0;
+                self.failed = true;
                 if self.answered {
                     self.begin()
                 } else {
@@ -432,6 +467,40 @@ mod tests {
         assert!(state.message().is_some());
         state.on_key(Key::Text('y'));
         assert!(state.message().is_none());
+    }
+
+    #[test]
+    fn the_field_is_needed_from_the_first_key_to_the_verdict() {
+        let settle = |state: &mut UiState| {
+            (0..200).for_each(|_| state.step(0.01));
+            assert!(!state.is_animating());
+            state.field_presence()
+        };
+        let mut state = locked();
+        assert_eq!(state.field_presence(), 0.0);
+        state.apply(password_prompt());
+        state.notify("The background cannot be shown");
+        assert_eq!(settle(&mut state), 0.0);
+        type_text(&mut state, "a");
+        assert_eq!(settle(&mut state), 1.0);
+        state.on_key(Key::Backspace);
+        assert!(state.is_animating());
+        assert_eq!(settle(&mut state), 0.0);
+        type_text(&mut state, "a");
+        state.on_key(Key::Enter);
+        assert_eq!(settle(&mut state), 1.0);
+        state.apply(denied());
+        state.apply(password_prompt());
+        assert_eq!(settle(&mut state), 1.0);
+        state.on_key(Key::Escape);
+        assert_eq!(settle(&mut state), 0.0);
+        state.apply(AuthStep::Prompt {
+            kind: PromptKind::Visible,
+            message: "Code: ".into(),
+        });
+        assert_eq!(settle(&mut state), 1.0);
+        let (greeter, _) = UiState::new(SessionCapabilities::GREETER, None);
+        assert_eq!(greeter.field_presence(), 1.0);
     }
 
     #[test]

@@ -185,6 +185,8 @@ text_widget! {
 config! {
     /// The password field.
     Input {
+        /// Shows the field only from the first typed character on.
+        hide_when_empty: bool = false,
         anchor: Anchor = Anchor::Center,
         /// Right and down from the anchor.
         offset: [f32; 2] = [0.0, 130.0],

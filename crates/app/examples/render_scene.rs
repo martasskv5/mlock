@@ -61,6 +61,8 @@ fn main() -> Result<()> {
     "hunter2"
         .chars()
         .for_each(|c| drop(lock.on_key(Key::Text(c))));
+    // Lets a hidden field appear.
+    (0..3).for_each(|_| lock.step(0.1));
     save("typing", &lock, plain, 1920, 1080)?;
     save("portrait", &lock, plain, 1080, 1920)?;
     lock.on_key(Key::Enter);

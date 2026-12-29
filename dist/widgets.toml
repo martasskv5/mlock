@@ -71,6 +71,8 @@ error_color = "error"
 caps_lock_color = "muted"
 
 [widgets.input]
+# true hides the password field until you type, and again when it is empty
+hide_when_empty = false
 anchor = "center"
 offset = [0, 130]
 scale = 1.0

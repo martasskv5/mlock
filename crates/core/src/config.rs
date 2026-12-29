@@ -335,7 +335,7 @@ mod tests {
             ("date", 10),
             ("username", 9),
             ("message", 11),
-            ("input", 21),
+            ("input", 22),
             ("settings", 10),
         ] {
             assert_eq!(shipped[name].as_table().unwrap().len(), options, "{name}");
