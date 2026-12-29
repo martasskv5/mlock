@@ -29,6 +29,8 @@ weight = 850
 glass = true
 # The opacity is how much of this colour covers the glass
 color = "#f0e4d8/50"
+shadow_color = "#000000/25"
+shadow_blur = 24
 # From the middle of the pill
 enter = { effect = "slide-down", distance = 482, scale = 0.06, duration = 900 }
 

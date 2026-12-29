@@ -71,7 +71,7 @@ leave = 0
 # *color    "#rrggbb", or a name from [colors], optionally with an opacity in percent: "accent/50"
 # shadow_*  A shadow below the text: its colour, its offset as [right, down], and how far it spreads
 # glass     true fills the text with the blurred background; the opacity of `color` is then how much of
-#           it covers the glass, as in "text/60". Glass has no shadow
+#           it covers the glass, as in "text/60"
 # enter     How it appears, and in reverse leaves (see [animation]):
 #           effect    "none", "fade", "slide-down", "slide-up", "slide-left", "slide-right" or "zoom"
 #           delay     Milliseconds before it starts

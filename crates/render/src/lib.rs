@@ -736,7 +736,7 @@ impl Renderer {
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<GlassInstance>() as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &RECT_ATTRIBUTES,
+                        attributes: &glass::ATTRIBUTES,
                     })],
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -1318,7 +1318,7 @@ mod tests {
         BackdropInputs, Color, Icon, IconKind, Overlay, RectShape, Scene, TextAlign, TextRun,
     };
 
-    use mlock_core::scene::TextLayout;
+    use mlock_core::{Shadow, scene::TextLayout};
 
     use super::*;
 
@@ -2431,7 +2431,7 @@ mod tests {
                     .into(),
             ))
             .unwrap();
-        let mut render = |tint: f32, offset: [f32; 2], zoom: f32| {
+        let mut render = |tint: f32, offset: [f32; 2], zoom: f32, shadow: f32| {
             let mut scene = backdrop_scene(Color::rgb8(0, 0, 0), BackdropInputs::default());
             scene.glass.push(GlassText {
                 text: TextRun {
@@ -2444,11 +2444,16 @@ mod tests {
                 opacity: 1.0,
                 offset,
                 zoom,
+                shadow: Shadow {
+                    color: Color::rgb8(0, 0, 255).fade(shadow),
+                    offset: [0.0, 40.0],
+                    blur: 20.0,
+                },
             });
             renderer.render_to_image(&scene, width, height).unwrap()
         };
         let rest = [0.0; 2];
-        let clear = render(0.0, rest, 1.0);
+        let clear = render(0.0, rest, 1.0, 0.0);
         for x in 316..324 {
             assert_pixel_near(pixel(&clear, width, x, 180), [215, 215, 215, 255], 6);
         }
@@ -2457,12 +2462,22 @@ mod tests {
             pixel(&clear, width, 13, 180)[0],
         ];
         assert_eq!(outside, [0, 255]);
-        let tinted = render(1.0, rest, 1.0);
+        let tinted = render(1.0, rest, 1.0, 0.0);
         assert_pixel_near(pixel(&tinted, width, 320, 180), [255, 0, 0, 255], 1);
-        let moved = render(1.0, [200.0, 0.0], 0.2);
+        let moved = render(1.0, [200.0, 0.0], 0.2, 0.0);
         assert_pixel_near(pixel(&moved, width, 520, 180), [255, 0, 0, 255], 1);
         let is_red = |x| pixel(&moved, width, x, 180)[..2] == [255, 0];
         assert!(!(270..370).any(is_red) && !(550..640).any(is_red));
+        // The block ends somewhere above the lower edge, and the shadow 40 pixels further down.
+        let column = |image: &[u8]| -> Vec<[u8; 4]> {
+            (180..360).map(|y| pixel(image, width, 320, y)).collect()
+        };
+        let plain = column(&render(1.0, rest, 0.5, 0.0));
+        let shaded = column(&render(1.0, rest, 0.5, 1.0));
+        assert_eq!(plain[0], shaded[0], "none below the glass");
+        let end = plain.iter().position(|p| p[..3] != [255, 0, 0]).unwrap();
+        assert!(shaded[end + 5][2] > 200 && shaded[end + 5][0] < 60);
+        assert_eq!(plain[end + 60], shaded[end + 60]);
     }
 
     #[test]

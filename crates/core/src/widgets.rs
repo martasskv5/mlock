@@ -178,7 +178,7 @@ macro_rules! text_widget {
                 shadow_offset: [f32; 2] = [0.0, 0.0],
                 /// How far the shadow spreads.
                 shadow_blur: f32 = 0.0,
-                /// Fills the text with the blurred background, tinted by `color`. Has no shadow.
+                /// Fills the text with the blurred background, tinted by `color`.
                 glass: bool = false,
                 enter: Enter = Enter::default(),
                 $($(#[$field_meta])* $field: $type = $default,)*

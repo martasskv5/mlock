@@ -173,8 +173,20 @@ pub struct GlassText {
     pub opacity: f32,
     /// Moves the text right and down.
     pub offset: [f32; 2],
-    /// Scales the text around its anchor.
+    /// Scales the text and its shadow around the text's anchor.
     pub zoom: f32,
+    pub shadow: Shadow,
+}
+
+/// Lies below a text, not under the parts that are glass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// Transparent for none.
+    pub color: Color,
+    /// Right and down from the text.
+    pub offset: [f32; 2],
+    /// How far it spreads: twice the standard deviation.
+    pub blur: f32,
 }
 
 /// An image with rounded corners and an optional inner border. Nothing is drawn while the renderer has

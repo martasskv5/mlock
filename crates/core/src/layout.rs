@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    GlassText, Icon, IconKind,
+    GlassText, Icon, IconKind, Shadow,
     auth::MessageKind,
     clock,
     colors::ColorRef,
@@ -295,20 +295,25 @@ pub fn build_scene(
                     is_grid: is_figlet,
                 },
             };
+            let shadow_unit = spot.scale * unit;
+            let shadow = Shadow {
+                color: style.shadow_color.resolve(colors),
+                offset: style.shadow_offset.map(|offset| offset * shadow_unit),
+                blur: style.shadow_blur * shadow_unit,
+            };
             if style.glass {
                 glass.push(GlassText {
                     text: run,
                     opacity,
                     offset: motion.offset,
                     zoom: motion.scale,
+                    shadow,
                 });
                 return;
             }
-            let shadow = style.shadow_color.resolve(colors).fade(opacity);
-            if shadow.a > 0.0 {
-                let unit = spot.scale * unit;
-                let [x, y] = style.shadow_offset.map(|offset| offset * unit);
-                texts.extend(shadow_runs(&run, shadow, (x, y), style.shadow_blur * unit));
+            if shadow.color.a > 0.0 && opacity > 0.0 {
+                let color = shadow.color.fade(opacity);
+                texts.extend(shadow_runs(&run, Shadow { color, ..shadow }));
             }
             texts.push(run);
         }
@@ -602,15 +607,15 @@ pub fn image_key(widget: &str) -> String {
 }
 
 /// A soft shadow made of many faint copies of the text, spread like a Gaussian blur.
-fn shadow_runs(
-    run: &TextRun,
-    color: Color,
-    (x, y): (f32, f32),
-    blur: f32,
-) -> impl Iterator<Item = TextRun> {
+fn shadow_runs(run: &TextRun, shadow: Shadow) -> impl Iterator<Item = TextRun> {
     const COPIES: usize = 32;
     /// Of the golden angle, which spreads the copies evenly.
     const TURN: f32 = 2.399_963;
+    let Shadow {
+        color,
+        offset: [x, y],
+        blur,
+    } = shadow;
     let count = if blur > 0.0 { COPIES } else { 1 };
     // Where all copies overlap, they add up to the opacity of `color`.
     let color = Color {
@@ -952,6 +957,7 @@ mod tests {
     #[test]
     fn glass_rests_in_place_while_it_is_animated() {
         let config = "[widgets.clock]\nglass = true\ncolor = \"#ffffff/50\"\nshadow_color = \"text\"\n\
+            shadow_offset = [2, 4]\nshadow_blur = 20\n\
             enter = { effect = \"slide-down\", distance = 300, scale = 0.1 }\n\
             [widgets.labels.animated]\nvisible = false";
         let mut state = state_with_input(PromptKind::Secret, "");
@@ -961,6 +967,8 @@ mod tests {
         assert_eq!((clock.text.y, clock.text.size), (367.0, 128.0));
         assert_eq!((clock.offset, clock.opacity), ([0.0, -300.0], 0.0));
         assert!((clock.zoom - 0.1).abs() < 1e-5);
+        assert_eq!((clock.shadow.offset, clock.shadow.blur), ([2.0, 4.0], 20.0));
+        assert_eq!(clock.shadow.color.a, 1.0);
         assert!((clock.text.color.a - 0.5).abs() < 1e-5);
         (0..100).for_each(|_| state.step(0.01));
         let rest = scene_with(&state, config, 1920, 1080);

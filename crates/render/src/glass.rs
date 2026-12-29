@@ -1,7 +1,7 @@
 //! Text cut out of frosted glass: a mask of the resting text, filled with the blurred backdrop. The
 //! mask is scaled and moved by the shader, so animating it does not draw any glyph anew.
 
-use mlock_core::{Color, GlassText};
+use mlock_core::{Color, GlassText, Shadow};
 
 /// Each text has a colour channel of the mask for itself, so that neighbours do not show up in it.
 pub(crate) const CHANNELS: usize = 3;
@@ -14,7 +14,13 @@ pub(crate) struct GlassInstance {
     pivot: [f32; 4],
     tint: [f32; 4],
     params: [f32; 4],
+    shadow_color: [f32; 4],
+    shadow: [f32; 4],
 }
+
+pub(crate) const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+];
 
 impl GlassInstance {
     /// `left` and the size are those of the shaped text.
@@ -28,6 +34,11 @@ impl GlassInstance {
         // Glyphs may reach a little beyond their line.
         let margin = text.size * 0.1;
         let Color { r, g, b, a } = text.color;
+        let Shadow {
+            color: shadow,
+            offset: [offset_x, offset_y],
+            blur,
+        } = glass.shadow;
         Self {
             rect: [
                 left - margin,
@@ -43,6 +54,8 @@ impl GlassInstance {
                 (index % CHANNELS) as f32,
                 0.0,
             ],
+            shadow_color: [shadow.r, shadow.g, shadow.b, shadow.a],
+            shadow: [offset_x, offset_y, blur.max(0.0), 0.0],
         }
     }
 }

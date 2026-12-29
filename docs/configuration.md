@@ -214,7 +214,7 @@ The clock, the date, the username, the message and the labels all have these:
 | `shadow_color` | A colour; the default is transparent, for no shadow |
 | `shadow_offset` | `[right, down]` from the text |
 | `shadow_blur` | How far the shadow spreads, 0 to 200 |
-| `glass` | `true` fills the text with the blurred background. It shines through brighter and more colourful than it is. The opacity of `color` is how much of it covers the glass, as in `"text/50"`. Glass has no shadow |
+| `glass` | `true` fills the text with the blurred background. It shines through brighter and more colourful than it is. The opacity of `color` is how much of it covers the glass, as in `"text/50"` |
 | `enter` | How it appears, see [below](#enter) |
 
 All lengths are pixels on a 1080p monitor and scale with the height of the real one. On narrow, upright
