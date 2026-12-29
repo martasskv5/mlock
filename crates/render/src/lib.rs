@@ -1,6 +1,7 @@
 //! The one Vulkan renderer shared by every mode and output.
 
 use mlock_core::Scene;
+pub use wgpu::rwh;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle};
 
 #[derive(Debug, thiserror::Error)]

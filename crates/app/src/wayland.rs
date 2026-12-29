@@ -1,0 +1,786 @@
+//! The Wayland client: outputs, input and the session lock lifecycle.
+
+use std::{
+    mem,
+    ptr::NonNull,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use mlock_auth::AuthBackend;
+use mlock_core::{
+    Action, Config, Key, UiState, clock,
+    layout::{ClockText, build_scene},
+};
+use mlock_render::{FrameOutcome, OutputSurface, Renderer, rwh};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_dispatch2, delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{
+            EventLoop, LoopHandle, channel,
+            timer::{TimeoutAction, Timer},
+        },
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, Proxy, QueueHandle,
+            globals::registry_queue_init,
+            protocol::{
+                wl_keyboard::WlKeyboard,
+                wl_output::{Transform, WlOutput},
+                wl_pointer::WlPointer,
+                wl_seat::WlSeat,
+                wl_surface::WlSurface,
+            },
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    session_lock::{
+        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+        SessionLockSurfaceConfigure,
+    },
+    shell::{
+        WaylandSurface,
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
+    },
+};
+use zeroize::Zeroize;
+
+use crate::{
+    cli::Mode,
+    worker::{self, Reply, Request, Requests},
+};
+
+const PREVIEW_SIZE: (u32, u32) = (1280, 720);
+
+pub fn run(
+    mode: Mode,
+    config: Config,
+    backend: Box<dyn AuthBackend>,
+    username: Option<String>,
+) -> Result<()> {
+    // Everything that can fail does so before the session is locked.
+    let renderer = Renderer::new()?;
+    let conn = Connection::connect_to_env().context("cannot connect to the Wayland compositor")?;
+    let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
+    let qh = queue.handle();
+    let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
+    let (requests, replies) = worker::spawn(backend)?;
+    let (state, first_action) = UiState::new(mode.capabilities(), username);
+
+    let mut app = App {
+        views: Vec::new(),
+        renderer,
+        lock: None,
+        unlock_when_locked: false,
+        exit: None,
+        mode,
+        clock: clock_text(&config),
+        config,
+        state,
+        requests,
+        last_step: Instant::now(),
+        modifiers: Modifiers::default(),
+        keyboards: Vec::new(),
+        pointers: Vec::new(),
+        loop_handle: event_loop.handle(),
+        compositor: CompositorState::bind(&globals, &qh)?,
+        outputs: OutputState::new(&globals, &qh),
+        seats: SeatState::new(&globals, &qh),
+        registry: RegistryState::new(&globals),
+        qh: qh.clone(),
+        conn: conn.clone(),
+    };
+    // Learn about the outputs before creating surfaces for them.
+    queue.roundtrip(&mut app)?;
+
+    let handle = event_loop.handle();
+    handle
+        .insert_source(replies, |event, _, app| match event {
+            channel::Event::Msg(reply) => app.on_reply(reply),
+            channel::Event::Closed => app.state.fail("The authentication thread stopped"),
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
+        .insert_source(Timer::immediate(), |_, _, app| {
+            app.on_tick();
+            TimeoutAction::ToDuration(until_next_second())
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+
+    // Kept alive because dropping them would destroy their globals.
+    let lock_state = SessionLockState::new(&globals, &qh);
+    let xdg_shell;
+    if mode == Mode::Lock {
+        app.check_presentation(&qh)?;
+        app.lock = Some(
+            lock_state
+                .lock(&qh)
+                .context("the compositor does not support ext-session-lock-v1")?,
+        );
+        for output in app.outputs.outputs().collect::<Vec<_>>() {
+            app.add_lock_surface(&qh, output);
+        }
+    } else {
+        xdg_shell = XdgShell::bind(&globals, &qh)?;
+        app.add_window(&qh, &xdg_shell);
+    }
+    app.perform(first_action);
+
+    WaylandSource::new(conn, queue)
+        .insert(handle)
+        .map_err(|e| anyhow!("{e}"))?;
+    let result = loop {
+        if let Err(error) = event_loop.dispatch(None, &mut app) {
+            break Err(error).context("the event loop failed");
+        }
+        if let Some(result) = app.exit.take() {
+            break result;
+        }
+    };
+    // Still set only if authentication never succeeded. SCTK would send `destroy` on drop, which
+    // is a protocol error for an active lock; dying without it keeps the session locked.
+    mem::forget(app.lock.take());
+    result
+}
+
+fn clock_text(config: &Config) -> ClockText {
+    let format = |format: &str| clock::format_now(format).unwrap_or_default();
+    ClockText {
+        time: format(&config.theme.clock_format),
+        date: format(&config.theme.date_format),
+    }
+}
+
+fn until_next_second() -> Duration {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    Duration::from_nanos(u64::from(1_000_000_000 - elapsed.min(999_999_999)))
+}
+
+enum Role {
+    Lock(SessionLockSurface),
+    Window(Window),
+}
+
+impl Role {
+    fn wl_surface(&self) -> &WlSurface {
+        match self {
+            Self::Lock(surface) => surface.wl_surface(),
+            Self::Window(window) => window.wl_surface(),
+        }
+    }
+}
+
+/// One surface on screen. The swapchain comes first because it must be dropped before the
+/// `wl_surface` it presents to.
+struct View {
+    swapchain: Option<OutputSurface>,
+    role: Role,
+    /// The output a lock surface belongs to.
+    output: Option<WlOutput>,
+    /// Logical size; `None` until the first configure, before which nothing may be committed.
+    size: Option<(u32, u32)>,
+    scale: u32,
+    /// A frame callback is outstanding, so the compositor does not want a new frame yet.
+    frame_pending: bool,
+    needs_redraw: bool,
+}
+
+struct App {
+    // Dropped first: the swapchains need the renderer and the connection.
+    views: Vec<View>,
+    renderer: Renderer,
+
+    lock: Option<SessionLock>,
+    /// Authentication finished before the compositor confirmed the lock.
+    unlock_when_locked: bool,
+    exit: Option<Result<()>>,
+
+    mode: Mode,
+    clock: ClockText,
+    config: Config,
+    state: UiState,
+    requests: Requests,
+    last_step: Instant,
+
+    modifiers: Modifiers,
+    keyboards: Vec<(WlSeat, WlKeyboard)>,
+    pointers: Vec<(WlSeat, WlPointer)>,
+    loop_handle: LoopHandle<'static, App>,
+    compositor: CompositorState,
+    outputs: OutputState,
+    seats: SeatState,
+    registry: RegistryState,
+    qh: QueueHandle<App>,
+    conn: Connection,
+}
+
+impl App {
+    // --- Authentication ---
+
+    fn on_reply(&mut self, reply: Reply) {
+        self.advance_animations();
+        match reply {
+            Reply::Step(step) => {
+                let action = self.state.apply(step);
+                self.perform(action);
+            }
+            Reply::SessionStarted => self.exit = Some(Ok(())),
+            Reply::Failed(message) => self.state.fail(&message),
+        }
+        self.redraw_all();
+    }
+
+    fn perform(&mut self, action: Option<Action>) {
+        let request = match action {
+            None => return,
+            Some(Action::Begin(username)) => Request::Begin(username),
+            Some(Action::Respond(response)) => Request::Respond(response),
+            Some(Action::Cancel) => Request::Cancel,
+            Some(Action::Finish) if self.mode == Mode::Lock => return self.unlock(),
+            Some(Action::Finish) => Request::StartSession {
+                command: self.config.greeter.command.clone(),
+                env: self.config.greeter.env.clone(),
+            },
+        };
+        if self.requests.send(request).is_err() {
+            self.state.fail("The authentication thread stopped");
+        }
+    }
+
+    /// The only place that unlocks. Reached solely through `Action::Finish`, which
+    /// `UiState::apply` returns for nothing but `AuthStep::Authenticated`.
+    fn unlock(&mut self) {
+        match self.lock.take() {
+            Some(lock) if lock.is_locked() => {
+                lock.unlock();
+                // `unlock_and_destroy` must reach the compositor before we disconnect, or it
+                // would treat us as crashed and keep the session locked.
+                self.exit = Some(
+                    self.conn
+                        .roundtrip()
+                        .map(drop)
+                        .context("the connection broke while unlocking"),
+                );
+            }
+            pending => {
+                self.lock = pending;
+                self.unlock_when_locked = true;
+            }
+        }
+    }
+
+    // --- Surfaces ---
+
+    /// Creates and drops a swapchain on a throwaway surface, so a broken GPU setup is reported
+    /// instead of locking the session behind a blank screen.
+    fn check_presentation(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
+        let surface = self.compositor.create_surface(qh);
+        let (display, window) = raw_handles(&self.conn, &surface)?;
+        // SAFETY: the swapchain is dropped at the end of this statement, before the surface.
+        let result = unsafe { self.renderer.create_surface(display, window, 64, 64) }.map(drop);
+        surface.destroy();
+        result.context("cannot present to this compositor")
+    }
+
+    fn add_lock_surface(&mut self, qh: &QueueHandle<Self>, output: WlOutput) {
+        let Some(lock) = &self.lock else { return };
+        if self
+            .views
+            .iter()
+            .any(|v| v.output.as_ref() == Some(&output))
+        {
+            return;
+        }
+        let scale = self
+            .outputs
+            .info(&output)
+            .map_or(1, |info| info.scale_factor.max(1) as u32);
+        let surface = self.compositor.create_surface(qh);
+        let role = Role::Lock(lock.create_lock_surface(surface, &output, qh));
+        self.views.push(View::new(role, Some(output), scale));
+    }
+
+    fn add_window(&mut self, qh: &QueueHandle<Self>, xdg_shell: &XdgShell) {
+        let surface = self.compositor.create_surface(qh);
+        let decorations = match self.mode {
+            Mode::Preview(_) => WindowDecorations::RequestServer,
+            _ => WindowDecorations::None,
+        };
+        let window = xdg_shell.create_window(surface, decorations, qh);
+        window.set_app_id("mlock");
+        window.set_title("mlock");
+        if self.mode == Mode::Greeter {
+            window.set_fullscreen(None);
+        }
+        window.commit();
+        self.views.push(View::new(Role::Window(window), None, 1));
+    }
+
+    fn view_index(&self, surface: &WlSurface) -> Option<usize> {
+        self.views
+            .iter()
+            .position(|view| view.role.wl_surface() == surface)
+    }
+
+    fn configure(&mut self, qh: &QueueHandle<Self>, surface: &WlSurface, size: (u32, u32)) {
+        if let Some(index) = self.view_index(surface) {
+            self.views[index].size = Some(size);
+            // The configure is only complete once a buffer of the new size is committed, so do
+            // not wait for the outstanding frame callback.
+            self.draw(qh, index);
+        }
+    }
+
+    // --- Drawing ---
+
+    fn advance_animations(&mut self) {
+        let now = Instant::now();
+        self.state.step((now - self.last_step).as_secs_f32());
+        self.last_step = now;
+    }
+
+    /// Marks every view as outdated; `flush_redraws` draws those the compositor is ready for.
+    fn redraw_all(&mut self) {
+        for view in &mut self.views {
+            view.needs_redraw = true;
+        }
+        self.flush_redraws();
+    }
+
+    fn flush_redraws(&mut self) {
+        let qh = self.qh.clone();
+        for index in 0..self.views.len() {
+            let view = &self.views[index];
+            if view.needs_redraw && !view.frame_pending {
+                self.draw(&qh, index);
+            }
+        }
+    }
+
+    fn draw(&mut self, qh: &QueueHandle<Self>, index: usize) {
+        let view = &mut self.views[index];
+        let Some((width, height)) = view.size else {
+            return;
+        };
+        let (width, height) = (width.max(1) * view.scale, height.max(1) * view.scale);
+        view.needs_redraw = false;
+        let scene = build_scene(&self.state, &self.config.theme, &self.clock, width, height);
+        match view.present(qh, &self.conn, &mut self.renderer, &scene, width, height) {
+            Ok(FrameOutcome::Presented) => view.frame_pending = true,
+            Ok(FrameOutcome::Skipped) => view.needs_redraw = true,
+            // Keep running: typing the password blindly still unlocks, exiting never would.
+            // The next tick retries.
+            Err(error) => {
+                log::error!("cannot draw: {error:#}");
+                view.swapchain = None;
+                view.needs_redraw = true;
+            }
+        }
+    }
+
+    fn on_tick(&mut self) {
+        let clock = clock_text(&self.config);
+        if (&clock.time, &clock.date) != (&self.clock.time, &self.clock.date) {
+            self.clock = clock;
+            self.redraw_all();
+        } else {
+            self.flush_redraws();
+        }
+    }
+
+    // --- Input ---
+
+    fn on_key(&mut self, mut event: KeyEvent) {
+        self.advance_animations();
+        let text = event.utf8.take();
+        let keys: &mut dyn Iterator<Item = Key> = match event.keysym {
+            Keysym::Return | Keysym::KP_Enter | Keysym::ISO_Enter => {
+                &mut std::iter::once(Key::Enter)
+            }
+            Keysym::Escape => &mut std::iter::once(Key::Escape),
+            Keysym::BackSpace if self.modifiers.ctrl => &mut std::iter::once(Key::ClearLine),
+            Keysym::BackSpace => &mut std::iter::once(Key::Backspace),
+            Keysym::u | Keysym::U if self.modifiers.ctrl => &mut std::iter::once(Key::ClearLine),
+            _ if self.modifiers.ctrl || self.modifiers.logo => &mut std::iter::empty(),
+            _ => &mut text.as_deref().unwrap_or_default().chars().map(Key::Text),
+        };
+        let actions: Vec<_> = keys.filter_map(|key| self.state.on_key(key)).collect();
+        if let Some(mut text) = text {
+            text.zeroize();
+        }
+        for action in actions {
+            self.perform(Some(action));
+        }
+        self.redraw_all();
+    }
+}
+
+impl View {
+    fn new(role: Role, output: Option<WlOutput>, scale: u32) -> Self {
+        Self {
+            swapchain: None,
+            role,
+            output,
+            size: None,
+            scale,
+            frame_pending: false,
+            needs_redraw: true,
+        }
+    }
+
+    fn present(
+        &mut self,
+        qh: &QueueHandle<App>,
+        conn: &Connection,
+        renderer: &mut Renderer,
+        scene: &mlock_core::Scene,
+        width: u32,
+        height: u32,
+    ) -> Result<FrameOutcome> {
+        let surface = self.role.wl_surface();
+        let swapchain = match &mut self.swapchain {
+            Some(swapchain) => {
+                renderer.resize(swapchain, width, height);
+                swapchain
+            }
+            empty => {
+                let (display, window) = raw_handles(conn, surface)?;
+                // SAFETY: `View` drops the swapchain before the surface, and `App` drops its
+                // views before the connection.
+                let swapchain = unsafe { renderer.create_surface(display, window, width, height) }?;
+                empty.insert(swapchain)
+            }
+        };
+        // Both requests take effect with the commit Vulkan makes when presenting.
+        surface.set_buffer_scale(self.scale as i32);
+        surface.frame(qh, FrameCallbackData(surface.clone()));
+        Ok(renderer.render(swapchain, scene)?)
+    }
+}
+
+fn raw_handles(
+    conn: &Connection,
+    surface: &WlSurface,
+) -> Result<(rwh::RawDisplayHandle, rwh::RawWindowHandle)> {
+    let display = NonNull::new(conn.backend().display_ptr().cast());
+    let window = NonNull::new(surface.id().as_ptr().cast());
+    let (Some(display), Some(window)) = (display, window) else {
+        bail!("the Wayland connection is closed");
+    };
+    Ok((
+        rwh::WaylandDisplayHandle::new(display).into(),
+        rwh::WaylandWindowHandle::new(window).into(),
+    ))
+}
+
+impl SessionLockHandler for App {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        log::info!("session locked");
+        if self.unlock_when_locked {
+            self.unlock();
+        }
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, lock: SessionLock) {
+        // Before `locked` this means the request was refused and dropping the lock destroys it,
+        // as the protocol asks. An active lock is left alone: only a password unlocks.
+        if !lock.is_locked() {
+            self.lock = None;
+            self.views.clear();
+        }
+        self.exit = Some(Err(anyhow!(
+            "the compositor refused or ended the lock; is another lockscreen running?"
+        )));
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        self.configure(qh, surface.wl_surface(), configure.new_size);
+    }
+}
+
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.exit = Some(match self.mode {
+            Mode::Preview(_) => Ok(()),
+            _ => Err(anyhow!("the greeter window was closed")),
+        });
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        let (width, height) = configure.new_size;
+        let size = (
+            width.map_or(PREVIEW_SIZE.0, |v| v.get()),
+            height.map_or(PREVIEW_SIZE.1, |v| v.get()),
+        );
+        self.configure(qh, window.wl_surface(), size);
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        surface: &WlSurface,
+        factor: i32,
+    ) {
+        if let Some(index) = self.view_index(surface) {
+            self.views[index].scale = factor.max(1) as u32;
+            self.draw(qh, index);
+        }
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
+        let Some(index) = self.view_index(surface) else {
+            return;
+        };
+        self.views[index].frame_pending = false;
+        // Checked before stepping, so the settled end of an animation is drawn too.
+        let animating = self.state.is_animating();
+        if animating {
+            self.advance_animations();
+        }
+        if animating || self.views[index].needs_redraw {
+            self.draw(qh, index);
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+
+    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: WlOutput) {
+        self.add_lock_surface(qh, output);
+    }
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        self.views.retain(|v| v.output.as_ref() != Some(&output));
+    }
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        match capability {
+            Capability::Keyboard if !self.keyboards.iter().any(|(s, _)| *s == seat) => {
+                let keyboard = self.seats.get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|app, _, event| app.on_key(event)),
+                );
+                match keyboard {
+                    Ok(keyboard) => self.keyboards.push((seat, keyboard)),
+                    Err(error) => log::error!("cannot use the keyboard: {error}"),
+                }
+            }
+            Capability::Pointer if !self.pointers.iter().any(|(s, _)| *s == seat) => {
+                match self.seats.get_pointer(qh, &seat) {
+                    Ok(pointer) => self.pointers.push((seat, pointer)),
+                    Err(error) => log::warn!("cannot use the pointer: {error}"),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        match capability {
+            Capability::Keyboard => self.keyboards.retain(|(s, keyboard)| {
+                if *s == seat {
+                    keyboard.release();
+                }
+                *s != seat
+            }),
+            Capability::Pointer => self.pointers.retain(|(s, pointer)| {
+                if *s == seat {
+                    pointer.release();
+                }
+                *s != seat
+            }),
+            _ => {}
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        self.keyboards.retain(|(s, _)| *s != seat);
+        self.pointers.retain(|(s, _)| *s != seat);
+    }
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.on_key(event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.on_key(event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.modifiers = modifiers;
+        if self.state.set_caps_lock(modifiers.caps_lock) {
+            self.redraw_all();
+        }
+    }
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            // There is nothing to click yet, so hide the cursor except in the preview window.
+            if let PointerEventKind::Enter { serial } = event.kind
+                && !matches!(self.mode, Mode::Preview(_))
+            {
+                pointer.set_cursor(serial, None, 0, 0);
+            }
+        }
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_registry!(App);
+delegate_dispatch2!(App);

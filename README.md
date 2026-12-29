@@ -1,0 +1,97 @@
+# mlock
+
+A Wayland lockscreen (`ext-session-lock-v1`) and `greetd` greeter in one binary, drawn by one Vulkan
+renderer and styled by one file, `/etc/mlock/config.toml`.
+
+## Try it safely
+
+```sh
+cargo run --release -- --preview           # the lockscreen in a window
+cargo run --release -- --preview greeter   # the greeter in a window
+```
+
+The preview locks nothing and never talks to PAM or greetd. Its password is `mlock`; anything else
+shows the error state. Style it with `--config PATH`.
+
+`scripts/nested-lock-test.sh` checks real locking and unlocking inside a nested niri window that
+has no access to your session.
+
+## Install
+
+```sh
+cargo build --release
+sudo install -Dm755 target/release/mlock /usr/local/bin/mlock
+sudo install -Dm644 dist/pam.d/mlock /etc/pam.d/mlock
+sudo install -Dm644 dist/config.toml /etc/mlock/config.toml
+```
+
+`mlock --lock` refuses to lock while `/etc/pam.d/mlock` is missing.
+
+## First real lock
+
+Prepare the way out before you lock:
+
+1. Press `Ctrl+Alt+F3`, log in on that TTY, and stay logged in. `Ctrl+Alt+F1` or `F2` brings you
+   back to the desktop. If this does not work, stop here.
+2. Save your work, then run `mlock --lock` in a desktop terminal.
+3. Enter a wrong password once, then the right one. Three wrong ones trigger `pam_faillock`, which
+   refuses even the right password for ten minutes; `faillock --user "$USER" --reset` on the TTY
+   clears it.
+
+If you cannot unlock, switch to the TTY:
+
+- `loginctl list-sessions`, then `loginctl terminate-session <ID>` ends the desktop session.
+  Unsaved work is lost.
+- `pkill mlock` does **not** unlock. By design the compositor keeps the session locked when the
+  lockscreen dies. niri lets a new lockscreen take over; Hyprland does so only with
+  `misc:allow_session_lock_restore` enabled beforehand. To start one from the TTY:
+  `WAYLAND_DISPLAY=wayland-1 mlock --lock`.
+
+## Replace SDDM with greetd
+
+Do this only after the preview and `mlock --lock` work for you.
+
+```sh
+sudo pacman -S greetd cage
+```
+
+`/etc/greetd/config.toml`:
+
+```toml
+[terminal]
+vt = 1
+
+[default_session]
+command = "cage -s -m last -- /usr/local/bin/mlock --greeter"
+user = "greeter"
+```
+
+`-m last` keeps the greeter on one monitor; by default cage stretches its window over all of them.
+The session started after login is `greeter.command` in `/etc/mlock/config.toml`.
+
+Test greetd while SDDM stays the default:
+
+1. Log in on TTY 3 (`Ctrl+Alt+F3`) and stay logged in.
+2. From there: `sudo systemctl stop sddm && sudo systemctl start greetd`. This ends the desktop
+   session.
+3. Log in through mlock. If anything fails, return to TTY 3 and run
+   `sudo systemctl stop greetd && sudo systemctl start sddm`. A reboot also brings SDDM back.
+
+Once that works, make it permanent:
+
+```sh
+sudo systemctl disable sddm.service && sudo systemctl enable greetd.service
+```
+
+To go back, from any TTY or SSH:
+
+```sh
+sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && sudo reboot
+```
+
+## Layout
+
+- `crates/core`: config, UI state machine, layout, springs, secret buffer
+- `crates/render`: the wgpu (Vulkan) renderer
+- `crates/auth`: `AuthBackend` with the PAM and greetd implementations
+- `crates/app`: CLI, Wayland client, preview

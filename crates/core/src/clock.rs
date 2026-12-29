@@ -15,8 +15,13 @@ pub fn format_time(now: &DateTime<Local>, format: &str) -> Option<String> {
     Some(text)
 }
 
+/// Formats the current local time.
+pub fn format_now(format: &str) -> Option<String> {
+    format_time(&Local::now(), format)
+}
+
 pub fn is_valid_format(format: &str) -> bool {
-    format_time(&Local::now(), format).is_some()
+    format_now(format).is_some()
 }
 
 #[cfg(test)]
