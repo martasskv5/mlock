@@ -9,10 +9,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use mlock_auth::AuthBackend;
 use mlock_core::{
-    Action, Config, Key, UiState, clock,
+    Action, Animation, Config, Key, UiState, clock,
     layout::{ClockText, build_scene},
 };
-use mlock_render::{FrameOutcome, OutputSurface, Renderer, rwh};
+use mlock_render::{Backdrop, FrameOutcome, OutputSurface, Renderer, rwh};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
@@ -57,6 +57,7 @@ use smithay_client_toolkit::{
 use zeroize::Zeroize;
 
 use crate::{
+    backdrop,
     cli::Mode,
     worker::{self, Reply, Request, Requests},
 };
@@ -76,6 +77,7 @@ pub fn run(
     let qh = queue.handle();
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let (requests, replies) = worker::spawn(backend)?;
+    let backdrops = backdrop::spawn(config.background.clone())?;
     let (state, first_action) = UiState::new(mode.capabilities(), username);
 
     let mut app = App {
@@ -86,6 +88,7 @@ pub fn run(
         exit: None,
         mode,
         clock: clock_text(&config),
+        animation: Animation::new(config.background.pause_after(), Instant::now()),
         config,
         state,
         requests,
@@ -109,6 +112,13 @@ pub fn run(
         .insert_source(replies, |event, _, app| match event {
             channel::Event::Msg(reply) => app.on_reply(reply),
             channel::Event::Closed => app.state.fail("The authentication thread stopped"),
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    handle
+        .insert_source(backdrops, |event, _, app| {
+            if let channel::Event::Msg(backdrop) = event {
+                app.on_backdrop(backdrop);
+            }
         })
         .map_err(|e| anyhow!("{e}"))?;
     handle
@@ -212,6 +222,7 @@ struct App {
 
     mode: Mode,
     clock: ClockText,
+    animation: Animation,
     config: Config,
     state: UiState,
     requests: Requests,
@@ -350,8 +361,21 @@ impl App {
 
     fn advance_animations(&mut self) {
         let now = Instant::now();
+        self.animation.step(now);
         self.state.step((now - self.last_step).as_secs_f32());
         self.last_step = now;
+    }
+
+    fn on_backdrop(&mut self, backdrop: Backdrop) {
+        let is_shader = matches!(backdrop, Backdrop::Shader(_));
+        match self.renderer.set_backdrop(backdrop) {
+            Ok(()) => {
+                let dim = self.config.background.dim;
+                self.animation.reveal(is_shader, dim, Instant::now());
+                self.redraw_all();
+            }
+            Err(error) => log::error!("{error}; using the plain background"),
+        }
     }
 
     /// Marks every view as outdated; `flush_redraws` draws those the compositor is ready for.
@@ -383,7 +407,7 @@ impl App {
             &self.state,
             &self.config.theme,
             &self.clock,
-            Default::default(),
+            self.animation.inputs(self.state.typing_energy()),
             width,
             height,
         );
@@ -421,6 +445,7 @@ impl App {
     }
 
     fn on_key(&mut self, mut event: KeyEvent) {
+        self.animation.on_input(Instant::now());
         self.advance_animations();
         let text = event.utf8.take();
         let keys: &mut dyn Iterator<Item = Key> = match event.keysym {
@@ -594,7 +619,7 @@ impl CompositorHandler for App {
         self.views[index].frame_pending = false;
         self.views[index].callback_requested = false;
         // Checked before stepping, so the settled end of an animation is drawn too.
-        let animating = self.state.is_animating();
+        let animating = self.state.is_animating() || self.animation.is_running(Instant::now());
         if animating {
             self.advance_animations();
         }
@@ -787,6 +812,9 @@ impl PointerHandler for App {
         pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
+        if self.animation.on_input(Instant::now()) {
+            self.redraw_all();
+        }
         for event in events {
             // There is nothing to click yet, so hide the cursor except in the preview window.
             if let PointerEventKind::Enter { serial } = event.kind

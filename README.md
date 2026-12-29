@@ -98,6 +98,29 @@ To go back, from any TTY or SSH:
 sudo systemctl disable greetd.service && sudo systemctl enable sddm.service && sudo reboot
 ```
 
+## Backgrounds
+
+Set in `[background]` of `/etc/mlock/config.toml`; try a copy with `--preview --config PATH`.
+
+- `kind = "image"`: a PNG, JPEG or WebP. Put it where the `greeter` user can read it too, such as
+  `/etc/mlock/wallpaper.png`. `blur` softens it.
+- `kind = "shader"`: `aurora`, `waves`, `starfield`, or the absolute path of your own `.wgsl` file:
+
+  ```wgsl
+  fn background(position: vec2<f32>) -> vec3<f32> {
+      let uv = position / u.u_resolution;
+      let glow = 0.1 + 0.1 * sin(u.u_time) + 0.2 * u.u_typing_energy;
+      return vec3<f32>(uv * glow, glow);
+  }
+  ```
+
+  `position` is the pixel and the result an sRGB colour. Test your shaders in the preview: an
+  invalid one falls back to the plain background, but one that hangs the GPU hangs the lockscreen.
+
+`dim` fades either one towards `theme.background`. A wallpaper is drawn once and costs nothing
+afterwards. A shader redraws every frame, and freezes after `pause_after` seconds without input or
+while the monitor is off.
+
 ## Layout
 
 - `crates/core`: config, UI state machine, layout, springs, secret buffer

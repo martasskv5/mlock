@@ -1,5 +1,6 @@
 //! Compositor-, GPU- and auth-agnostic core of mlock.
 
+pub mod animation;
 pub mod auth;
 pub mod capabilities;
 pub mod clock;
@@ -10,6 +11,7 @@ pub mod secret;
 pub mod spring;
 pub mod state;
 
+pub use animation::Animation;
 pub use auth::{AuthStep, MessageKind, PromptKind};
 pub use capabilities::SessionCapabilities;
 pub use config::Config;

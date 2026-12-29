@@ -1,5 +1,6 @@
 //! Glue between the UI core, the renderer, the authentication backends and Wayland.
 
+mod backdrop;
 pub mod cli;
 mod preview;
 mod wayland;
